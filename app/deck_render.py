@@ -388,7 +388,8 @@ async def render(req: ComposeRequest) -> dict:
     _sweep()
     t0 = time.time()
     looks = json.loads((TUNING_DIR / "styles.json").read_text())
-    if req.style not in looks:
+    blending = (req.prompt or "auto") == "auto" or (req.prompt or "").startswith("p2e")
+    if req.style not in looks and not blending:  # the blend prompts send no style words: any style id is a label
         raise HTTPException(400, f"unknown style {req.style}")
     with _jobs_lock:
         job = _jobs.get(req.job)
@@ -442,7 +443,7 @@ async def render(req: ComposeRequest) -> dict:
         template = template.replace("{furniture}", pipeline2.furniture_block(furniture) if seen else "")
     try:
         parts = build_parts(template, clean, {"composite": composite, "composite-clean": composite, "clean": clean},
-                            deck_text, furniture, looks[req.style], stairs)
+                            deck_text, furniture, looks.get(req.style, ""), stairs)
     except KeyError as err:
         raise HTTPException(400, f"prompt {prompt_name} needs an image this flow does not have: {err}") from err
 

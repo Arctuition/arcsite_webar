@@ -611,3 +611,37 @@ def _build_stairs_local(model, top):
             y0 = nosing(z) + BOTTOM_RAIL_GAP + BOTTOM_RAIL_T - EMBED
             y1 = nosing(z) + RAIL_HEIGHT + EMBED
             model.box(x - bh, y0, z - bh, x + bh, y1, z + bh, "railing")
+
+
+# ---------- the deck as the canvas exports it ----------
+
+
+def canvas_deck(layout: Layout, height_ft: float, stair_edge: int | None) -> dict:
+    """This deck in the canvas's export format (tuning/deck.json), for the photo rendering's /api/deck/analyze:
+    feet, plan x to the right and y toward the house, in the built model's own frame (the footprint centred on the
+    origin, as build_deck shifts it), so the camera the server sends back draws the GLB as it is: GLB (x, y, z) in
+    meters = (x, height, -y) * FT. The house edges are `house`; a deck wrapping the house (two or more of them) also
+    has each one as a wall run, which places it by the corner it goes round; a deck on one wall has none, and is
+    centred on the photo's wall. Stairs are centred on their edge, as build_deck builds them."""
+    cx, cz = layout_center(layout)
+    to_ft = lambda p: [round((p[0] - cx) / FT, 3), round(-(p[1] - cz) / FT, 3)]
+    pts = layout.points
+    n = len(pts)
+    house = [i for i, e in enumerate(layout.edges) if e.kind == "house"]
+    deck: dict = {
+        "height_in": round(height_ft * 12, 2),
+        "outline": [to_ft(p) for p in pts],
+        "ledger": [],
+        "house": house,
+        "railing": [{"edges": [i for i, e in enumerate(layout.edges) if e.kind == "open"], "height_in": RAIL_HEIGHT / IN}],
+        "stairs": [],
+        "furniture": [],
+    }
+    if len(house) > 1:
+        deck["walls"] = [{"edge": i, "a": to_ft(pts[i]), "b": to_ft(pts[(i + 1) % n])} for i in house]
+    if stair_edge is not None:
+        length_ft = layout.edge_length(stair_edge) / FT
+        width_ft = STAIR_WIDTH / FT
+        deck["stairs"].append({"edge": stair_edge, "from": round((length_ft - width_ft) / 2, 3), "width": width_ft,
+                               "risers": stair_risers(height_ft * FT)})
+    return deck

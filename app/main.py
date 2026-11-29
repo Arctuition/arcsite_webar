@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, model_validator
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import deck_render, photo
-from .deck import FT, build_deck, make_layout
+from .deck import FT, build_deck, make_layout, canvas_deck
 from .gemini import GeminiError
 from .gltf import write_glb
 from .usdz import write_usdz
@@ -95,6 +95,7 @@ class ModelResponse(BaseModel):
     glb_url: str  # GLB, for Scene Viewer on Android
     size_m: tuple[float, float, float]  # width, height incl. railing, depth as placed in AR
     bytes: int
+    deck: dict  # the deck in the canvas's export format, in the GLB's frame, for /api/deck/analyze (deck.canvas_deck)
 
 
 def _model_id(req: ModelRequest) -> str:
@@ -128,6 +129,8 @@ def create_model(req: ModelRequest, background: BackgroundTasks) -> ModelRespons
         glb_url=f"/models/{model_id}.glb",
         size_m=tuple(meta["size_m"]),
         bytes=out_path.stat().st_size,
+        deck=canvas_deck(make_layout(req.shape, req.dims), req.height_ft,
+                         make_layout(req.shape, req.dims).edge_index(req.stair_edge) if req.stair_edge else None),
     )
 
 

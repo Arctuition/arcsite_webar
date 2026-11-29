@@ -299,13 +299,8 @@ function go(step) {
   $$("#progress li").forEach((li, i) => li.classList.toggle("on", i < step));
   $("#back").hidden = step === 1;
   if (step !== 5) cancelPhotoRequests(); // leaving the photo screen cancels pending edits
-  // Back on the photo screen with another deck shape: it may snap to something else, so look again;
-  // switching between the two L-shapes keeps the analysis but picks a corner that turns the new way
-  if (step === 5 && photo.source && photo.kind && photo.kind !== snapKind()) analyzeWalls();
-  else if (step === 5 && photo.walls && photo.shape !== state.shape) {
-    photo.shape = state.shape;
-    choosePlacement();
-  }
+  // Back on the photo screen with another deck: the camera answer places the deck, so it is asked for anew
+  if (step === 5 && photo.source && photo.view && photo.view.modelId !== state.model.id) generate(photo.style, { fresh: true });
   ({ 2: renderDesign, 3: renderStairs, 4: renderReview, 5: renderPhoto })[step]?.();
   window.scrollTo({ top: 0 });
 }
@@ -491,7 +486,6 @@ $("#to-review").addEventListener("click", async () => {
 // ---------- step 4: review ----------
 
 function renderReview() {
-  loadPrompts();
   $("#ar-link").href = isAndroid ? sceneViewerUrl(state.model.glb_url) : ArcsiteQuickLook.buildUrl(state.model.url);
   // Scene Viewer only loads models over HTTPS
   $("#ar-https").hidden = !(isAndroid && location.protocol !== "https:");
@@ -628,27 +622,25 @@ async function collectArEnv() {
 }
 
 // ---------- step 5: show in photo ----------
-// Mirrors ARDeckAIViewModel on iOS: the first result for a photo is a "design" (the master);
-// other styles restyle that master so the deck keeps its shape. Every result is kept.
+// The canvas's flow (arcsite_flutter's DeckAiRenderController._renderLocal): POST /api/deck/analyze finds the camera
+// the photo was taken from and where the deck goes along the wall; this page draws the deck's GLB from that camera on
+// transparent pixels, twice (the deck alone, and with the ground, which casts its shadow and cuts away what is under
+// the ground); POST /api/deck/render then blends that deck into the photo. The deck is kept exactly as drawn; the image
+// model only lights it and casts its shadows. Another style is the same camera with the boards recoloured, so the deck
+// stays where it was; Try Again asks for the camera anew, which can put a wrong one right. Every result is kept.
 
-const MAX_PHOTO = 1536; // matches the server; smaller uploads are faster on mobile data
+const MAX_PHOTO = 2048; // the long side the server analyses at (the canvas sends 2048 too)
 const photo = {
   styles: [], // [{id, title}] from the server
   style: "cedar",
-  source: null, // {blob, url}
-  results: [], // [{id, style, blob, url, master}]
+  source: null, // {blob, url, width, height}
+  results: [], // [{id, style, blob, url}]
   selectedId: null,
   showingOriginal: false,
   pending: new Map(), // style id -> AbortController
   error: null,
-  analysis: null, // the server's read of the viewpoint used (from the latest design response)
-  mode: "analyzing", // "analyzing" (finding walls) | "placing" (homeowner picks where) | "results"
-  kind: null, // snap kind the analysis was for: "wall" | "corner" | "bump"
-  shape: null, // deck shape the placement is for (the two L-shapes share corner analyses)
-  walls: null, // /api/photo/analyze result: {kind, analyzed, elevation, candidates: [...]} (see photo.analyze_photo)
-  place: null, // {wall: index into candidates(), t: deck center along a wall's base line, 0-1 (walls only)}
-  analyzing: null, // AbortController of the wall analysis
-  guideUrl: null, // the placement drawn on the photo, as sent to Gemini (for the prompt panel)
+  view: null, // /api/deck/analyze answer: {job, width, height, camera, wall}
+  analyzing: null, // AbortController of the analysis
 };
 let resultSeq = 0;
 
@@ -660,64 +652,11 @@ fetch("/api/photo/styles")
   })
   .catch(() => {});
 
-// ---------- prompt tuning ----------
-// Edited templates live in localStorage (a per-device convenience); unedited ones fall back to the server defaults.
-
-const PROMPT_KEYS = { design: "deckPrompt.design", restyle: "deckPrompt.restyle" };
-const prompts = { defaults: null, modelId: null };
-
-function storedPrompt(kind) {
-  try {
-    return localStorage.getItem(PROMPT_KEYS[kind]);
-  } catch {
-    return null;
-  }
-}
-
-function storePrompt(kind, value) {
-  try {
-    if (value === null || value === prompts.defaults?.[kind]) localStorage.removeItem(PROMPT_KEYS[kind]);
-    else localStorage.setItem(PROMPT_KEYS[kind], value);
-  } catch {
-    /* storage unavailable: edits last for this page only */
-  }
-}
-
-async function loadPrompts() {
-  if (prompts.modelId === state.model.id) return;
-  prompts.modelId = state.model.id;
-  try {
-    prompts.defaults = await (await fetch(`/api/models/${state.model.id}/prompts`)).json();
-  } catch {
-    return;
-  }
-  $("#prompt-design").value = storedPrompt("design") ?? prompts.defaults.design;
-  $("#prompt-restyle").value = storedPrompt("restyle") ?? prompts.defaults.restyle;
-  $("#prompt-deck").textContent = prompts.defaults.deck;
-}
-
-function promptFor(kind) {
-  // Before the defaults load, only a stored edit is sent; otherwise the server uses its default
-  return prompts.defaults ? $(`#prompt-${kind}`).value : storedPrompt(kind);
-}
-
-$("#prompt-design").addEventListener("input", (e) => storePrompt("design", e.target.value));
-$("#prompt-restyle").addEventListener("input", (e) => storePrompt("restyle", e.target.value));
-$("#prompt-reset").addEventListener("click", () => {
-  if (!prompts.defaults) return;
-  $("#prompt-design").value = prompts.defaults.design;
-  $("#prompt-restyle").value = prompts.defaults.restyle;
-  storePrompt("design", null);
-  storePrompt("restyle", null);
-});
-
 const styleTitle = (id) => photo.styles.find((s) => s.id === id)?.title || id;
 const selectedResult = () => photo.results.find((r) => r.id === photo.selectedId) || null;
-const latestMaster = () => [...photo.results].reverse().find((r) => r.master) || null;
 
 $("#show-in-photo").addEventListener("click", () => $("#photo-input").click());
 $("#photo-new").addEventListener("click", () => $("#photo-input").click());
-$("#placing-new").addEventListener("click", () => $("#photo-input").click());
 
 $("#photo-input").addEventListener("change", async (event) => {
   const file = event.target.files[0];
@@ -734,7 +673,7 @@ $("#photo-input").addEventListener("change", async (event) => {
   resetPhoto();
   photo.source = source;
   if (state.step !== 5) go(5);
-  analyzeWalls();
+  generate(photo.style, { fresh: true });
 });
 
 async function downscale(file) {
@@ -753,9 +692,9 @@ async function downscale(file) {
     canvas.width = Math.round(img.naturalWidth * scale);
     canvas.height = Math.round(img.naturalHeight * scale);
     canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
     if (!blob) throw new Error("encode failed");
-    return { blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height, image: canvas };
+    return { blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -772,249 +711,168 @@ function resetPhoto() {
   cancelPhotoRequests();
   if (photo.source) URL.revokeObjectURL(photo.source.url);
   photo.results.forEach((r) => URL.revokeObjectURL(r.url));
-  if (photo.guideUrl) URL.revokeObjectURL(photo.guideUrl);
-  Object.assign(photo, {
-    source: null, results: [], selectedId: null, showingOriginal: false, error: null, analysis: null,
-    mode: "analyzing", walls: null, place: null, guideUrl: null,
-  });
+  Object.assign(photo, { source: null, results: [], selectedId: null, showingOriginal: false, error: null, view: null });
 }
 
-async function requestImage(style, url, body, master, template, extraHeaders = {}) {
+const toBase64 = (blob) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+
+async function postJson(url, body, signal) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(typeof data.detail === "string" ? data.detail : `Server returned ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// The camera the photo was taken from, for this photo and this deck
+async function analyze(signal) {
+  const view = await postJson("/api/deck/analyze", { photo: await toBase64(photo.source.blob), deck: state.model.deck }, signal);
+  if (!view.job || !view.camera) throw new Error("the server's analysis has no camera");
+  return view;
+}
+
+// One rendering in [style]: [fresh] asks for the camera anew (a new photo, Try Again); otherwise the last camera is
+// drawn from again, as when only the style changed. A job the server has let go (404) is analysed again once.
+async function generate(style, { fresh = false } = {}) {
+  if (photo.pending.has(style)) return;
   const controller = new AbortController();
   photo.pending.set(style, controller);
   photo.error = null;
-  renderPhoto();
   const source = photo.source;
+  renderPhoto();
   try {
-    const headers = { "Content-Type": "image/jpeg", ...extraHeaders };
-    if (template) headers["X-Prompt-Template"] = encodeURIComponent(template);
-    const res = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(typeof data.detail === "string" ? data.detail : `Server returned ${res.status}`);
-    }
-    const blob = await res.blob();
-    if (photo.source !== source) return; // a new photo was picked meanwhile
-    const analysis = res.headers.get("X-View-Analysis");
-    if (analysis) photo.analysis = JSON.parse(decodeURIComponent(analysis));
-    // The server's check of a design against the deck (see photo.design); restyles aren't checked
-    const check = res.headers.get("X-Check");
-    const result = { id: ++resultSeq, style, blob, url: URL.createObjectURL(blob), master, check: check && JSON.parse(decodeURIComponent(check)) };
-    photo.results.push(result);
-    // Show it if the homeowner is still on this style (or has nothing to look at yet)
-    if (photo.style === style || !selectedResult()) {
-      photo.selectedId = result.id;
-      photo.showingOriginal = false;
+    let view = fresh ? null : photo.view;
+    for (let attempt = 0; ; attempt++) {
+      if (!view) {
+        photo.analyzing = controller;
+        renderPhoto();
+        view = { ...(await analyze(controller.signal)), modelId: state.model.id };
+        if (photo.source !== source) return;
+        photo.view = view;
+        photo.analyzing = null;
+        renderPhoto();
+      }
+      const shots = await drawDeck(view, style);
+      try {
+        const answer = await postJson("/api/deck/render", {
+          job: view.job, deck_png: await toBase64(shots.deck), ground_png: await toBase64(shots.ground), style,
+        }, controller.signal);
+        if (photo.source !== source) return;
+        const bytes = Uint8Array.from(atob(answer.image), (c) => c.charCodeAt(0));
+        const blob = new Blob([bytes], { type: answer.mime || "image/jpeg" });
+        const result = { id: ++resultSeq, style, blob, url: URL.createObjectURL(blob) };
+        photo.results.push(result);
+        if (photo.style === style || !selectedResult()) {
+          photo.selectedId = result.id;
+          photo.showingOriginal = false;
+        }
+        return;
+      } catch (err) {
+        if (err.status === 404 && attempt === 0) {
+          view = photo.view = null; // the job expired: the photo is analysed again
+          continue;
+        }
+        throw err;
+      }
     }
   } catch (err) {
     if (err.name === "AbortError") return;
     photo.error = `${styleTitle(style)}: ${err.message}`;
   } finally {
+    if (photo.analyzing === controller) photo.analyzing = null;
     if (photo.pending.get(style) === controller) photo.pending.delete(style);
     renderPhoto();
   }
 }
 
-function design(style) {
-  if (photo.pending.has(style)) return;
-  const placement = placementPayload();
-  const extra = placement ? { "X-Placement": encodeURIComponent(JSON.stringify(placement)) } : {};
-  requestImage(style, `/api/models/${state.model.id}/photo?style=${style}`, photo.source.blob, true, promptFor("design"), extra);
-}
+// ---------- drawing the deck from the photo's camera (three.js) ----------
 
-// ---------- placing the deck on the photo ----------
-// The server finds where this deck shape could go (mirrors photo.py): one wall (rectangle, angled), an
-// outside corner (L) or a part of the house that sticks out (U), as ground lines in 0-1 image coordinates.
-// Tapping snaps to the nearest candidate; on a wall, dragging also slides the deck along it.
-
-const SNAP_KIND = { rect: "wall", angled: "wall", l: "corner", l_left: "corner", u: "bump" };
-// Which way an L deck's side part runs back from the corner; it only fits corners that turn the same way
-const CORNER_SIDE = { l: "right", l_left: "left" };
-const snapKind = () => SNAP_KIND[state.shape];
-const PLACING_HINT = {
-  wall: "Tap a highlighted wall to place the deck, then drag to adjust.",
-  corner: "Tap a highlighted corner to wrap the deck around it.",
-  noCorner: "No corner here turns this way. Try the other L-shape, or Add Deck to place it anyway.",
-  bump: "Tap a highlighted part of the house to wrap the deck around it.",
+// Board colours per style (the GLB's three decking shades); the rest of the deck keeps its own colours
+const STYLE_DECKING = {
+  cedar: ["#b5764b", "#a8693f", "#c08356"],
+  composite: ["#8e908f", "#828584", "#9a9c9b"],
+  ipe: ["#5c3b27", "#503221", "#684431"],
+  white: ["#e9e7e1", "#dfddd6", "#f1efe9"],
 };
+const DECKING = ["decking_a", "decking_b", "decking_c"];
+let threeModules = null;
+const loadThree = () =>
+  (threeModules ??= Promise.all([import("three"), import("three/addons/loaders/GLTFLoader.js")]).then(([THREE, loader]) => ({
+    THREE, GLTFLoader: loader.GLTFLoader,
+  })));
 
-async function analyzeWalls() {
-  const controller = (photo.analyzing = new AbortController());
-  const source = photo.source;
-  const kind = snapKind();
-  Object.assign(photo, { mode: "analyzing", walls: null, place: null, kind, shape: state.shape });
-  renderPhoto();
+// The deck alone and the deck on the ground, as PNG blobs at the photo's size. The camera is in the deck's plan frame
+// (feet, z up; deck.canvas_deck): GLB meters are (x, z, -y) * 0.3048. The footings (concrete) are never drawn.
+async function drawDeck(view, style) {
+  const { THREE, GLTFLoader } = await loadThree();
+  const gltf = await new GLTFLoader().loadAsync(state.model.glb_url);
+  const deck = gltf.scene;
+  const colours = STYLE_DECKING[style];
+  deck.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material?.name === "concrete" || o.name === "concrete") o.visible = false;
+    o.castShadow = o.receiveShadow = true;
+    const k = DECKING.indexOf(o.material?.name);
+    if (colours && k >= 0) {
+      o.material = o.material.clone();
+      o.material.color.set(colours[k]);
+    }
+  });
+  const scene = new THREE.Scene();
+  scene.add(deck);
+  const box = new THREE.Box3().setFromObject(deck);
+  const centre = box.getCenter(new THREE.Vector3());
+  const radius = box.getSize(new THREE.Vector3()).length() / 2 + 2;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8c8a80, 1.3));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+  sun.position.copy(centre).add(new THREE.Vector3(-0.5, 1, 0.6).normalize().multiplyScalar(radius * 3));
+  sun.target.position.copy(centre);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(4096, 4096);
+  Object.assign(sun.shadow.camera, { left: -radius * 1.5, right: radius * 1.5, top: radius * 1.5, bottom: -radius * 1.5, near: 0.5, far: radius * 8 });
+  sun.shadow.bias = -0.0005;
+  scene.add(sun, sun.target);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x9aa58b, roughness: 1 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+
+  const FT = 0.3048;
+  const at = ([x, y, z]) => new THREE.Vector3(x * FT, z * FT, -y * FT);
+  const { camera: c, width: w, height: h } = view;
+  const camera = new THREE.PerspectiveCamera(c.fovDeg, w / h, 0.05, 2000);
+  camera.position.copy(at(c.eye));
+  camera.up.copy(at(c.up).normalize());
+  camera.lookAt(at(c.target));
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   try {
-    const res = await fetch(`/api/photo/analyze?kind=${kind}`, {
-      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: source.blob, signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`Server returned ${res.status}`);
-    const found = await res.json();
-    if (photo.source !== source) return;
-    photo.walls = found;
-    if (found.candidates.length) {
-      choosePlacement();
-    } else {
-      startDesign(); // nothing to pick from: the server places it straight on
-    }
-  } catch (err) {
-    if (err.name === "AbortError") return;
-    startDesign();
+    renderer.setPixelRatio(1);
+    renderer.setSize(w, h, false);
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const shot = () => {
+      renderer.render(scene, camera);
+      return new Promise((resolve, reject) => renderer.domElement.toBlob((b) => (b ? resolve(b) : reject(new Error("the 3D view drew nothing"))), "image/png"));
+    };
+    const deckShot = await shot();
+    scene.add(ground);
+    const groundShot = await shot();
+    return { deck: deckShot, ground: groundShot };
   } finally {
-    if (photo.analyzing === controller) photo.analyzing = null;
-    renderPhoto();
+    renderer.dispose();
+    renderer.forceContextLoss();
   }
-}
-
-// The candidates this deck shape fits: for an L, only corners turning its way
-const candidates = () => (photo.walls?.candidates || []).filter((c) => !CORNER_SIDE[photo.shape] || c.side === CORNER_SIDE[photo.shape]);
-
-function choosePlacement() {
-  // Start on the recommended candidate, or the first that fits; none fitting leaves the deck unplaced
-  const fits = candidates();
-  photo.place = fits.length ? { wall: Math.max(fits.findIndex((c) => c.recommended), 0), t: 0.5 } : null;
-  photo.mode = "placing";
-}
-const along = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-const share = (feet, length, fallback) => (length ? Math.min(Math.max(feet / length, 0.12), 1) : fallback);
-
-function outline(c) {
-  // The candidate's ground line(s) as one polyline
-  if (photo.kind === "corner") return [c.main_end, c.corner, c.side_end];
-  if (photo.kind === "bump") return [c.left_back, c.front_line[0], c.front_line[1], c.right_back];
-  return c.line;
-}
-
-function deckPath() {
-  // Where the deck meets the building, as drawn on the photo and sent as the guide line
-  const c = candidates()[photo.place.wall];
-  const d = state.dims;
-  if (photo.kind === "corner") {
-    // Along the main wall for the part next to the house (B - D), back along the side wall by the house's depth
-    const houseDepth = Math.abs(d.C - d.A);
-    return [along(c.corner, c.main_end, share(d.B - d.D, c.length_ft, 0.5)), c.corner, along(c.corner, c.side_end, share(houseDepth, c.side_length_ft, 0.6))];
-  }
-  if (photo.kind === "bump") return outline(c);
-  const xs = layout().pts.map((p) => p[0]);
-  const half = share(Math.max(...xs) - Math.min(...xs), c.length_ft, 0.6) / 2;
-  const t = Math.min(Math.max(photo.place.t, half), 1 - half);
-  return [along(...c.line, t - half), along(...c.line, t + half)];
-}
-
-function placementPayload() {
-  if (!photo.place || !candidates().length) return null;
-  const c = candidates()[photo.place.wall];
-  return {
-    kind: photo.kind, label: c.label, azimuth: c.azimuth, length_ft: c.length_ft,
-    path: deckPath(), elevation: photo.walls.elevation,
-  };
-}
-
-function renderPlacement() {
-  const svg = $("#placement");
-  const { width: w, height: h } = photo.source;
-  const H = (1000 * h) / w;
-  svg.setAttribute("viewBox", `0 0 1000 ${H}`);
-  const P = ([x, y]) => `${x * 1000},${y * H}`;
-  const poly = (pts, cls) => `<polyline class="${cls}" points="${pts.map(P).join(" ")}"/>`;
-  let html = "";
-  candidates().forEach((c, i) => {
-    html += poly(outline(c), `wall-band${i === photo.place.wall ? " selected" : ""}`);
-    if (c.recommended) {
-      const [x, y] = photo.kind === "corner" ? c.corner : along(...(photo.kind === "bump" ? c.front_line : c.line), 0.5);
-      html += `<text class="wall-tag" x="${x * 1000}" y="${y * H - 26}" text-anchor="middle">Recommended</text>`;
-    }
-  });
-  if (photo.place) {
-    const path = deckPath();
-    html += poly(path, "deck-bar-halo") + poly(path, "deck-bar");
-  }
-  svg.innerHTML = html;
-}
-
-function pointerToImage(event) {
-  // Client px -> viewBox units -> 0-1 image coordinates (the viewBox letterboxes like object-fit: contain)
-  const svg = $("#placement");
-  const pt = new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
-  const vb = svg.viewBox.baseVal;
-  return [pt.x / vb.width, pt.y / vb.height];
-}
-
-function projectOnto(a, b, [px, py]) {
-  // Position along segment a-b (0-1) and distance to it, measured in image pixels
-  const { width: w, height: h } = photo.source;
-  const [x1, y1, x2, y2] = [a[0] * w, a[1] * h, b[0] * w, b[1] * h];
-  const [qx, qy] = [px * w, py * h];
-  const len2 = (x2 - x1) ** 2 + (y2 - y1) ** 2 || 1;
-  const t = Math.min(Math.max(((qx - x1) * (x2 - x1) + (qy - y1) * (y2 - y1)) / len2, 0), 1);
-  return { t, dist: Math.hypot(x1 + (x2 - x1) * t - qx, y1 + (y2 - y1) * t - qy) };
-}
-
-function distanceTo(c, p) {
-  const pts = outline(c);
-  return Math.min(...pts.slice(1).map((b, i) => projectOnto(pts[i], b, p).dist));
-}
-
-let dragging = false;
-$("#placement").addEventListener("pointerdown", (event) => {
-  if (photo.mode !== "placing" || !candidates().length) return;
-  const p = pointerToImage(event);
-  // Snap to the nearest candidate; on a wall the drag then slides along that wall only
-  let best = 0;
-  candidates().forEach((c, i) => {
-    if (distanceTo(c, p) < distanceTo(candidates()[best], p)) best = i;
-  });
-  photo.place = { wall: best, t: photo.kind === "wall" ? projectOnto(...candidates()[best].line, p).t : 0.5 };
-  dragging = photo.kind === "wall";
-  if (dragging) $("#placement").setPointerCapture(event.pointerId);
-  renderPlacement();
-});
-$("#placement").addEventListener("pointermove", (event) => {
-  if (!dragging) return;
-  photo.place.t = projectOnto(...candidates()[photo.place.wall].line, pointerToImage(event)).t;
-  renderPlacement();
-});
-for (const type of ["pointerup", "pointercancel"]) $("#placement").addEventListener(type, () => (dragging = false));
-
-function startDesign() {
-  photo.mode = "results";
-  drawGuide();
-  design(photo.style);
-}
-
-function drawGuide() {
-  // The same guide the server draws, for the prompt panel's [PLACEMENT GUIDE] thumbnail
-  if (photo.guideUrl) URL.revokeObjectURL(photo.guideUrl);
-  photo.guideUrl = null;
-  const path = placementPayload()?.path;
-  if (!path) return;
-  const { image, width: w, height: h } = photo.source;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const g = canvas.getContext("2d");
-  g.drawImage(image, 0, 0);
-  g.strokeStyle = "rgb(255, 0, 200)";
-  g.lineCap = g.lineJoin = "round";
-  g.lineWidth = Math.max(8, Math.round(w * 0.012));
-  g.beginPath();
-  path.forEach(([x, y], i) => (i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h)));
-  g.stroke();
-  canvas.toBlob((blob) => {
-    photo.guideUrl = URL.createObjectURL(blob);
-    renderPromptInputs();
-  }, "image/jpeg", 0.85);
-}
-
-$("#add-deck").addEventListener("click", startDesign);
-$("#photo-move").addEventListener("click", () => {
-  photo.mode = "placing";
-  renderPhoto();
-});
-
-function restyle(master, style) {
-  if (photo.pending.has(style)) return;
-  requestImage(style, `/api/photo/restyle?style=${style}`, master.blob, false, promptFor("restyle"));
 }
 
 function chooseStyle(style) {
@@ -1023,46 +881,16 @@ function chooseStyle(style) {
   if (existing) {
     photo.selectedId = existing.id;
     photo.showingOriginal = false;
-  } else if (photo.source && !photo.pending.has(style)) {
-    const master = latestMaster();
-    master ? restyle(master, style) : design(style);
+  } else if (photo.source) {
+    generate(style);
   }
   renderPhoto();
 }
 
-// The actual input images for each prompt, so the panel shows exactly what goes to Gemini
-function renderPromptInputs() {
-  const ref = (view) => `/models/${state.model.id}/ref/${view}.png`;
-  const tile = (label, url) =>
-    url
-      ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${label}"><span>${label}</span></a>`
-      : `<span class="empty"><span>${label}</span></span>`;
-  const a = photo.analysis;
-  const matched = a && `/models/${state.model.id}/ref/matched.png?az=${a.azimuth}&el=${a.elevation}`;
-  const design = [tile("[PHOTO]", photo.source?.url), tile("[PLACEMENT GUIDE]", photo.guideUrl), tile("[MATCHED VIEW]", matched), tile("[TOP VIEW]", ref("top"))].join("");
-  $("#photo-analysis").textContent = !a
-    ? "Photo analysis: shown after Add Deck."
-    : a.analyzed
-      ? `Photo analysis: {wall} = ${a.wall}; {viewpoint} = ${a.viewpoint}${a.wall_length_ft ? `; wall about ${Math.round(a.wall_length_ft)} ft` : ""}.`
-      : "Photo analysis failed, so the camera is assumed to face the wall straight on.";
-  const master = latestMaster();
-  const restyle = tile(master ? `Input: ${styleTitle(master.style)} result` : "Input: the first result", master?.url);
-  // Only touch the DOM when an image changes, so thumbnails don't reload on every render
-  if ($("#design-inputs").dataset.html !== design) $("#design-inputs").innerHTML = $("#design-inputs").dataset.html = design;
-  if ($("#restyle-inputs").dataset.html !== restyle) $("#restyle-inputs").innerHTML = $("#restyle-inputs").dataset.html = restyle;
-}
-
 function renderPhoto() {
-  renderPromptInputs();
-  const placing = photo.mode !== "results";
-  const selected = placing ? null : selectedResult();
-  const busy = photo.mode === "analyzing" || (!placing && photo.pending.has(photo.style));
+  const selected = selectedResult();
+  const busy = photo.pending.has(photo.style);
   if ($("#photo-original").src !== (photo.source?.url || "")) $("#photo-original").src = photo.source?.url || "";
-  $("#placement").toggleAttribute("hidden", photo.mode !== "placing"); // SVG elements have no .hidden property
-  if (photo.mode === "placing") renderPlacement();
-  $("#placing-ui").hidden = !placing;
-  $("#add-deck").disabled = photo.mode !== "placing";
-  $("#results-ui").hidden = placing;
   if (selected && $("#photo-result").dataset.id !== String(selected.id)) {
     $("#photo-result").src = selected.url;
     $("#photo-result").dataset.id = selected.id;
@@ -1070,7 +898,7 @@ function renderPhoto() {
   $("#photo-result").hidden = !selected || photo.showingOriginal;
   $("#photo-tag").hidden = !(selected && photo.showingOriginal);
   $("#photo-busy").hidden = !busy;
-  $("#photo-busy-text").textContent = photo.mode === "analyzing" ? "Finding walls…" : `Adding ${styleTitle(photo.style)} deck…`;
+  $("#photo-busy-text").textContent = photo.analyzing ? "Finding the camera…" : `Adding ${styleTitle(photo.style)} deck…`;
 
   $("#photo-styles").innerHTML = photo.styles
     .map((s) => {
@@ -1100,15 +928,6 @@ function renderPhoto() {
   $("#photo-compare").disabled = !selected;
   $("#photo-compare").textContent = photo.showingOriginal ? "Result" : "Original";
   $("#photo-retry").disabled = !photo.source || busy;
-  $("#photo-move").disabled = !candidates().length || busy;
-  const unverified = selected?.check?.verified === false;
-  $("#photo-check").hidden = !unverified;
-  if (unverified) {
-    const problem = selected.check.problem ? ` (${selected.check.problem.replace(/\.$/, "")})` : "";
-    $("#photo-check").textContent = `This may not fully match your design${problem}. Try Again for another take.`;
-  }
-  const noFit = photo.mode === "placing" && !photo.place;
-  $(".placing-hint").textContent = PLACING_HINT[noFit ? "noCorner" : photo.kind || snapKind()];
   $("#photo-save").disabled = !selected;
 }
 
@@ -1117,8 +936,8 @@ $("#photo-compare").addEventListener("click", () => {
   renderPhoto();
 });
 
-// Try Again designs the current style from scratch; earlier results stay in the strip
-$("#photo-retry").addEventListener("click", () => design(photo.style));
+// Try Again asks for the camera anew in the current style; earlier results stay in the strip
+$("#photo-retry").addEventListener("click", () => generate(photo.style, { fresh: true }));
 
 $("#photo-save").addEventListener("click", async () => {
   const { blob, url, style } = selectedResult();

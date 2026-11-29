@@ -79,55 +79,34 @@
 
   <!-- Step 5: the deck in the homeowner's photo -->
   <section class="step" data-step="5" hidden>
-    <!-- Original and result are stacked; comparing only toggles the result layer.
-         While placing, an SVG overlay shows the candidate walls and the deck bar. -->
+    <!-- Original and result are stacked; comparing only toggles the result layer. -->
     <div class="photo-stage">
       <img id="photo-original" alt="Your photo">
       <img id="photo-result" alt="Your photo with the deck" hidden>
-      <svg class="placement" id="placement" hidden role="img" aria-label="Where the deck goes"></svg>
       <div class="photo-busy" id="photo-busy" hidden><span class="spinner"></span><span id="photo-busy-text"></span></div>
       <span class="photo-tag" id="photo-tag" hidden>Original</span>
     </div>
     <p class="error" id="photo-error" hidden></p>
 
-    <div id="placing-ui" hidden>
-      <p class="placing-hint">Tap a highlighted wall to place the deck, then drag to adjust.</p>
-      <button class="primary" id="add-deck">Add Deck</button>
-      <button class="secondary" id="placing-new">New Photo</button>
-    </div>
-
     <div id="results-ui">
-      <p class="photo-note" id="photo-check" hidden></p>
       <div class="chips" id="photo-styles"></div>
       <div class="thumbs" id="photo-thumbs" hidden></div>
       <div class="photo-actions">
         <button class="secondary small" id="photo-compare" disabled>Original</button>
         <button class="secondary small" id="photo-retry" disabled>Try Again</button>
-        <button class="secondary small" id="photo-move" disabled>Move Deck</button>
         <button class="secondary small" id="photo-new">New Photo</button>
       </div>
       <button class="primary" id="photo-save" disabled>Save</button>
     </div>
 
-    <!-- Prompt tuning: edits apply to the next Try Again (design) or material switch (restyle) -->
-    <details class="prompts">
-      <summary>Prompts</summary>
-      <label for="prompt-design">Design prompt</label>
-      <p class="hint">[PHOTO], [PLACEMENT GUIDE], [MATCHED VIEW], [TOP VIEW] and [FRONT VIEW] place the images. {deck}, {wall}, {placement}, {viewpoint} and {style} are filled in. Used by Add Deck and Try Again.</p>
-      <div class="prompt-images" id="design-inputs"></div>
-      <p class="analysis" id="photo-analysis"></p>
-      <textarea id="prompt-design" rows="14" spellcheck="false"></textarea>
-      <p class="hint">{deck} for this deck:</p>
-      <pre id="prompt-deck"></pre>
-      <label for="prompt-restyle">Restyle prompt</label>
-      <p class="hint">Used when switching to a material that has no result yet.</p>
-      <div class="prompt-images" id="restyle-inputs"></div>
-      <textarea id="prompt-restyle" rows="5" spellcheck="false"></textarea>
-      <button class="secondary small" id="prompt-reset">Reset to Default</button>
-    </details>
   </section>
 </main>
 
+<!-- three.js draws the deck from the photo's camera (step 5); loaded only when a photo is added -->
+<script type="importmap">
+{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+             "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
 <script src="/shared/quicklook/quicklook.js"></script>
 <script src="/static/app.js"></script>
 </body>
