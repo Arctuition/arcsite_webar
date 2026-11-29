@@ -458,6 +458,22 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
             left, how = from_left, "design distance from the left corner"
         elif cam.get("right_end") == "corner":
             left, how = photo_len - width - from_right, "design distance from the right corner"
+        if cam.get("left_end") == "corner" or cam.get("right_end") == "corner":
+            # Kept on the wall only at its visible corners: where the wall runs out of the picture it goes on past
+            # the frame, and so may the deck (the user, 11-29: the right corner out of the photo, a deck the design
+            # puts 12.6 ft from the left corner had been pulled back to 1.5 ft to fit the wall's visible 21.6 ft,
+            # showing all of it rather than only its left part).
+            lo = 0.0 if cam.get("left_end") == "corner" else -math.inf
+            hi = photo_len - width if cam.get("right_end") == "corner" else math.inf
+            if lo <= hi:
+                x = float(min(max(left, lo), hi))
+                if abs(x - left) > 0.1:
+                    how += ", shifted to stay on the wall"
+                out = {"x_ft": x, "width_ft": width, "how": how}
+                off = [side for side, past in (("left", x < -0.1), ("right", x + width > photo_len + 0.1)) if past]
+                if off:  # it runs on out of the picture with the wall: the photo shows only its part on this side
+                    out["past_frame"] = off[0]
+                return out
     if width <= photo_len:
         return {"x_ft": max(0.0, min(left, photo_len - width)), "width_ft": width, "how": how}
     # Wider than the photo's wall (a 20 ft deck on the 11 ft entry wall of a house front): the deck runs past the
@@ -494,7 +510,8 @@ def in_frame(deck: dict, cam: dict, placement: dict) -> float:
 
 
 MIN_IN_FRAME = 0.5  # of the deck's floor; less, and the picture shows a corner of it rather than the deck
-MIN_IN_FRAME_PAST_CORNER = 0.2  # a deck lined up with a corner it runs past: the photo decides how much of it shows
+MIN_IN_FRAME_PAST_CORNER = 0.2  # a deck lined up with a corner it runs past, or running out of the picture with the wall:
+#                                  the photo decides how much of it shows
 PAST_CORNER_FT = 1.0  # how far a deck must run past its house wall's end to count as going past the corner (the
 #                       engine's wall runs stop ~0.4 ft short of a deck flush with the house's corner)
 MIN_SPAN = 0.15  # of the picture's width the deck must take: solved cameras span 0.33-0.87; a broken one (the camera
@@ -515,7 +532,7 @@ def fit_problems(deck: dict, cam: dict, placement: dict) -> list[str]:
             problems.append(f"the deck would take only {span:.0%} of the picture's width (the camera is likely wrong: "
                             f"the wall came out {cam['wall_length_ft']:.0f} ft long)")
     share = in_frame(deck, cam, placement)
-    if share < (MIN_IN_FRAME_PAST_CORNER if placement.get("past_corner") else MIN_IN_FRAME):
+    if share < (MIN_IN_FRAME_PAST_CORNER if placement.get("past_corner") or placement.get("past_frame") else MIN_IN_FRAME):
         problems.append(f"only {share:.0%} of the deck is in the picture")
     return problems
 

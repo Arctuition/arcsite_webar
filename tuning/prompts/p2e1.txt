@@ -1,0 +1,11 @@
+[IMAGE composite]
+This picture is a real photo of a house with a planned deck put into it as a 3D render. Make the deck look as if it had been built there and photographed with this same camera, by blending it into the photo, not by redrawing it.
+
+The deck is final. Its floor, rim, posts, railing, stairs and landing, and everything standing on it (hot tub, furniture), keep exactly the shape, size, outline, position and kind they have in the picture. Do not redraw, move, resize, turn, add, remove or swap any part of it or anything on it.
+
+What to do:
+- Light the deck like the photo: the same sun direction, brightness and colour of light. Shade its sides that face away from the sun, and let its railing and furniture cast their shadows on its floor.
+- Cast the deck's shadow on the ground and on the house wall where the photo's sun puts it, with soft contact shadows where the posts, the stairs and the landing meet the ground.
+- Match the photo's colour, contrast, haze, grain and sharpness on the deck, so it does not look pasted on.
+
+Everything else stays exactly as the photo has it, pixel for pixel: the camera, framing, zoom, sky, house, doors, windows, trees, lawn and the rest of the yard. Add nothing: no plants, flowers, shrubs, beds, borders, pots, paving, stepping stones, lights or furniture anywhere. Nothing of the deck below the ground is shown: the posts go straight into the ground.

@@ -412,6 +412,56 @@ def paste_back(output: bytes, clean: bytes, alpha, shade, grow: int = 25, feathe
     return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8)))
 
 
+def blend_back(output: bytes, composite: bytes, base: bytes, alpha, shade, tone: float = 0.012,
+               light: tuple[float, float] = (0.6, 1.5), hue: float = 4.0, ring: float = 0.012, grow: float = 0.015,
+               soft: float = 0.004, darkest: float = 0.35) -> bytes:
+    """The engine's deck kept as rendered, the model's answer used only for light (the user, 11-29: the deck, its hot
+    tub and furniture, its shape and place come from the engine as they are; the model only blends it in):
+    - on the deck (the render's alpha), the composite's pixels with the answer's light and colour laid over them:
+      the answer's Lab L over the composite's, as a ratio held to [light], and its a, b as a shift held to [hue], both
+      blurred over the deck alone ([tone] of the width), so no shape of the answer comes through, only its shading
+      (a, b held to 4: at 8 white fascias came out green);
+    - around it (a [ring] band, and the engine's shadow grown by [grow]), the base photo darkened where the answer is
+      darker (to [darkest] at most, blurred by [soft]): its shadows and contact shadows, not what it drew; never less
+      dark than the engine's own shadow (a softened answer had left posts floating; blind judges, 11-29);
+    - everywhere else the base photo."""
+    import cv2
+    import numpy as np
+
+    b = np.asarray(Image.open(io.BytesIO(base)).convert("RGB"))
+    h, w = b.shape[:2]
+    c = np.asarray(Image.open(io.BytesIO(composite)).convert("RGB").resize((w, h), Image.LANCZOS))
+    o = np.asarray(Image.open(io.BytesIO(output)).convert("RGB").resize((w, h), Image.LANCZOS))
+    a = np.asarray(alpha).astype(np.float32) / 255.0
+    on = (a > 0.03).astype(np.float32)
+    lab = lambda x: cv2.cvtColor(x, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lo, lc = lab(o), lab(c)
+
+    def over_deck(x, sigma):  # a blur of x over the deck's pixels alone
+        num = cv2.GaussianBlur(x * on, (0, 0), sigma)
+        den = cv2.GaussianBlur(on, (0, 0), sigma)
+        return num / np.maximum(den, 1e-3)
+
+    sigma = max(1.0, tone * w)
+    ratio = np.clip((over_deck(lo[..., 0], sigma) + 1) / (over_deck(lc[..., 0], sigma) + 1), *light)
+    toned = lc.copy()
+    toned[..., 0] = np.clip(lc[..., 0] * ratio, 0, 255)
+    for k in (1, 2):
+        toned[..., k] = lc[..., k] + np.clip(over_deck(lo[..., k] - lc[..., k], sigma), -hue, hue)
+    deck = cv2.cvtColor(toned.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+
+    lum = lambda x: cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1.0, soft * w)) + 1
+    dark = np.minimum(np.clip(lum(o) / lum(b), darkest, 1.0), np.asarray(shade, np.float32))
+    k1, k2 = max(3, int(ring * w) | 1), max(3, int(grow * w) | 1)
+    zone = (cv2.dilate(on.astype(np.uint8), np.ones((k1, k1), np.uint8)) |
+            cv2.dilate((np.asarray(shade) < 0.97).astype(np.uint8), np.ones((k2, k2), np.uint8))).astype(np.float32)
+    zone = cv2.GaussianBlur(zone, (0, 0), max(1.0, soft * w * 2))
+    ground = b.astype(np.float32) * (1 - zone * (1 - dark))[..., None]
+
+    mixed = deck * a[..., None] + ground * (1 - a[..., None])
+    return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8)))
+
+
 def cmd_compose(args) -> None:
     d = OUT / "compose"
     d.mkdir(parents=True, exist_ok=True)

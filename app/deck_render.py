@@ -62,7 +62,8 @@ COMPOSE_MODEL = "gemini-3.1-flash-image"
 WALL_TRIES = 2
 DETECT_TRIES = 2  # the model says DECK but sends no image about one call in seven; asked once more
 FLOW = os.environ.get("DECK_FLOW", "p2")  # "p2", or "two-step": the flow before 11-25 (v10j/v10k on the composite)
-P2_PROMPT = "p2l2"
+P2_PROMPT = "p2e1"  # the deck kept as the engine drew it, the answer used only for light (blend_back); p2l2: the
+#                    model restyles the deck and that part is pasted back (paste_back)
 JOB_TTL_S = 30 * 60
 PROMPT_NAME = re.compile(r"[\w-]+")
 
@@ -447,14 +448,20 @@ async def render(req: ComposeRequest) -> dict:
 
     try:
         fix = (lambda im: pipeline2.register(im, composite, alpha)[0]) if p2 else None
-        image, scores, attempts = await run_in_threadpool(_attempts, model, parts, job.size, composite, alpha, req.retry,
+        blend = p2 is not None and prompt_name.startswith("p2e")
+        # blend_back takes no shape from the answer, so a redrawn deck is no reason to ask again
+        retry = 0 if blend else req.retry
+        image, scores, attempts = await run_in_threadpool(_attempts, model, parts, job.size, composite, alpha, retry,
                                                           fix)
     except providers.ProviderError as err:
         raise HTTPException(502, str(err)) from err
     polished = None
-    if p2:  # only the deck and its shadow come from the answer; the rest of the photo stays the photo
+    if p2:  # the rest of the photo stays the photo
         polished = image
-        image = await run_in_threadpool(pipeline2.paste_back, image, clean, alpha, p2["shadow"], 25, 8.0, True)
+        if blend:  # the engine's deck as drawn, with the answer's light on it and its shadows around it
+            image = await run_in_threadpool(pipeline2.blend_back, image, composite, clean, alpha, p2["shadow"])
+        else:  # only the deck and its shadow come from the answer
+            image = await run_in_threadpool(pipeline2.paste_back, image, clean, alpha, p2["shadow"], 25, 8.0, True)
     jpeg = await run_in_threadpool(providers.as_jpeg, image)
     width, height = Image.open(io.BytesIO(jpeg)).size
     passed = check.passes(scores)
@@ -467,7 +474,7 @@ async def render(req: ComposeRequest) -> dict:
     files = {"deck.png": deck_raw, "ground.png": ground_raw, "deck-above-ground.png": await run_in_threadpool(_png, deck_im),
              "composite.jpg": composite, "result.jpg": jpeg, "meta.json": {
                  "job": req.job, "flow": job.flow, "style": req.style, "model": model, "prompt_version": prompt_name,
-                 "retry": req.retry,
+                 "retry": retry,
                  "camera": job.engine, "camera_height_ft": job.cam["camera_height_ft"], "placement": job.placement,
                  "attempts": attempts, "kept": scores, "passed": passed, "cleaned": job.clean is not None,
                  "seconds": seconds, "clean_wait_s": clean_wait, "prompt": text}}
