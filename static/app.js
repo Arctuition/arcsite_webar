@@ -98,6 +98,9 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const arSupported = ArcsiteQuickLook.isSupported();
 // Android has no Quick Look; its counterpart is Google's Scene Viewer, opened with an intent link
 const isAndroid = /Android/i.test(navigator.userAgent);
+// Android AR runs through Google's <model-viewer> (self-hosted in static/vendor): WebXR right in the
+// browser where it's supported, else Scene Viewer. Only Android needs it, so only Android loads it.
+if (isAndroid) import("/static/vendor/model-viewer.min.js").catch(() => { /* the plain Scene Viewer link still works */ });
 
 // ---------- geometry ----------
 
@@ -487,8 +490,11 @@ $("#to-review").addEventListener("click", async () => {
 
 function renderReview() {
   $("#ar-link").href = isAndroid ? sceneViewerUrl(state.model.glb_url) : ArcsiteQuickLook.buildUrl(state.model.url);
-  // Scene Viewer only loads models over HTTPS
+  // WebXR and Scene Viewer both need HTTPS
   $("#ar-https").hidden = !(isAndroid && location.protocol !== "https:");
+  $("#ar-diag").hidden = true;
+  $("#ar-3d").classList.remove("shown");
+  if (isAndroid) $("#ar-viewer").src = new URL(state.model.glb_url, location.href).href;
   $("#ar-thumb").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(planSvg({ stairs: true, standalone: true }));
 }
 
@@ -507,21 +513,39 @@ function sceneViewerUrl(glbUrl) {
   return `intent://arvr.google.com/scene-viewer/1.0?${params}#Intent;scheme=https;package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;S.browser_fallback_url=${fallback};end;`;
 }
 
-// ---------- AR diagnostics (Android) ----------
-// On Android, AR Preview hands the page to Scene Viewer through an intent link. When that works the
-// page goes to the background within a moment; when it doesn't (no Google app, a browser that
-// ignores intent links, ...) nothing visible happens. Either way the page reports what it saw to the
-// server, which appends it to generated/diagnostics.jsonl next to every model download. The outcome
+// ---------- Android AR launch and diagnostics ----------
+// AR Preview on Android goes through <model-viewer> once it has the model: WebXR in the browser where
+// it's supported, and if that fails, model-viewer itself falls back to Scene Viewer (Google app intent,
+// resizable=false from ar-scale="fixed"). Until model-viewer is ready the link's own Scene Viewer
+// intent runs instead. When nothing opens, the deck is shown in 3D on the page.
+//
+// Either way the page reports what happened to the server, which appends it to
+// generated/diagnostics.jsonl next to every model download: model-viewer's ar-status events, page
+// visibility (Scene Viewer sends the page to the background) and the intent fallbacks. The outcome
 // goes out as soon as it is known and the slower environment checks follow in a second report with
 // the same ID, so a quick outcome never cuts them short.
-const AR_OPEN_TIMEOUT_MS = 3000;
+const AR_OPEN_TIMEOUT_MS = { "model-viewer": 10000, link: 3000 };  // WebXR may first ask for the camera
+const MODEL_VIEWER_FALLBACK_HASH = "#model-viewer-no-ar-fallback";  // model-viewer's Scene Viewer fallback
 const IN_APP_BROWSER = /MicroMessenger|WeChat|QQ\/|MQQBrowser|UCBrowser|baiduboxapp|Quark|DingTalk|Lark|Feishu|HuaweiBrowser|HeyTapBrowser|MiuiBrowser|VivoBrowser|SamsungBrowser|Weibo/i;
 
-$("#ar-link").addEventListener("click", () => {
-  if (isAndroid) diagnoseArLaunch();
+$("#ar-link").addEventListener("click", (e) => {
+  if (!isAndroid) return;
+  const viewer = $("#ar-viewer");
+  const ready = !!customElements.get("model-viewer") && viewer.loaded && viewer.canActivateAR;
+  if (ready) {
+    e.preventDefault();
+    viewer.activateAR();
+  }
+  diagnoseArLaunch(ready ? "model-viewer" : "link", viewer);
 });
 
-function diagnoseArLaunch() {
+function showDeckIn3D(message) {
+  $("#ar-diag").textContent = message;
+  $("#ar-diag").hidden = false;
+  if ($("#ar-viewer").loaded) $("#ar-3d").classList.add("shown");
+}
+
+function diagnoseArLaunch(path, viewer) {
   const id = Math.random().toString(36).slice(2, 8);
   const t0 = performance.now();
   const events = [];
@@ -531,37 +555,41 @@ function diagnoseArLaunch() {
   const send = (outcome) => {
     if (sent) return;
     sent = true;
-    for (const [type, fn] of listeners) window.removeEventListener(type, fn), document.removeEventListener(type, fn);
-    postDiag({ id, kind: "outcome", outcome, events });
+    for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
+    postDiag({ id, kind: "outcome", path, outcome, events, viewer: { loaded: viewer.loaded, canActivateAR: viewer.canActivateAR } });
   };
   const mark = (name) => {
     events.push({ name, ms: Math.round(performance.now() - t0) });
     if (name === "visibility:hidden" || name === "pagehide") send("left_page");
   };
-  // The intent's fallback brings the browser back here with #ar-unavailable: no Google app
-  const onFallback = () => {
-    if (location.hash !== AR_UNAVAILABLE_HASH) return;
-    mark("fallback");
-    history.replaceState(null, "", location.pathname + location.search);
+  const onArStatus = (e) => {
+    mark(`ar-status:${e.detail.status}`);
+    // A failed WebXR session isn't the end: model-viewer goes on to Scene Viewer by itself
+    if (e.detail.status === "session-started") send("webxr");
+  };
+  // An intent's fallback brings the browser back with a hash: no Google app, or Scene Viewer failed
+  const onHash = () => {
+    if (location.hash !== AR_UNAVAILABLE_HASH && location.hash !== MODEL_VIEWER_FALLBACK_HASH) return;
+    mark(`fallback:${location.hash}`);
+    if (location.hash === AR_UNAVAILABLE_HASH) history.replaceState(null, "", location.pathname + location.search);
     send("fallback");
-    $("#ar-diag").textContent = `AR isn't available on this phone: the Google app is missing (ID ${id}).`;
-    $("#ar-diag").hidden = false;
+    showDeckIn3D(`AR isn't available on this phone. Here's the deck in 3D (ID ${id}).`);
   };
   const listeners = [
-    ["visibilitychange", () => mark(`visibility:${document.visibilityState}`)],
-    ["pagehide", () => mark("pagehide")],
-    ["blur", () => mark("blur")],
-    ["hashchange", onFallback],
+    [document, "visibilitychange", () => mark(`visibility:${document.visibilityState}`)],
+    [window, "pagehide", () => mark("pagehide")],
+    [window, "blur", () => mark("blur")],
+    [window, "hashchange", onHash],
+    [viewer, "ar-status", onArStatus],
   ];
-  for (const [type, fn] of listeners) (type === "visibilitychange" ? document : window).addEventListener(type, fn);
+  for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
 
   $("#ar-diag").hidden = true;
   setTimeout(() => {
     if (sent) return;
     send("stayed");
-    $("#ar-diag").textContent = `AR didn't open. A diagnostic report was sent (ID ${id}).`;
-    $("#ar-diag").hidden = false;
-  }, AR_OPEN_TIMEOUT_MS);
+    showDeckIn3D(`AR didn't open. Here's the deck in 3D (ID ${id}).`);
+  }, AR_OPEN_TIMEOUT_MS[path]);
 }
 
 async function postDiag(report) {
