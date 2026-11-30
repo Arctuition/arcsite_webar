@@ -339,7 +339,7 @@ def _build_framing(model, layout, joist_top, joist_bottom):
     # Rim joists (ledgers on house edges), mitered at every corner
     for i in range(n):
         j = (i + 1) % n
-        model.add(extrude([pts[i], pts[j], inner[j], inner[i]], joist_bottom, joist_top), "framing")
+        model.add(extrude([pts[i], pts[j], inner[j], inner[i]], joist_bottom, joist_top), "fascia")
 
     # Field joists, 16" on center, running away from the house (along z); ends cut to the rim angle
     swapped = [(z, x) for x, z in inner]
@@ -455,7 +455,7 @@ def _build_railing(model, layout, stair_edge, top):
             return  # shared corner post already placed by the neighbouring edge
         placed_posts.append(p)
         h = RAIL_POST_SIZE / 2
-        model.add(extrude(rect_plan(p[0], p[1], u, h, h), top, post_top), "railing")
+        model.add(extrude(rect_plan(p[0], p[1], u, h, h), top, post_top), "rail_post")
 
     for i, e in enumerate(edges):
         if e.kind != "open":
@@ -494,21 +494,21 @@ def _build_railing(model, layout, stair_edge, top):
             past = RAIL_POST_SIZE / 2 + 2 * EMBED
             start = (outer[i], inner[i]) if m0 else (at(s0 - past, -w), at(s0 - past, w))
             end = (outer[j], inner[j]) if m1 else (at(s1 + past, -w), at(s1 + past, w))
-            model.add(extrude([start[0], end[0], end[1], start[1]], rail_top, rail_top + TOP_RAIL_T), "railing")
+            model.add(extrude([start[0], end[0], end[1], start[1]], rail_top, rail_top + TOP_RAIL_T), "rail")
 
             for k0, k1 in zip(stations, stations[1:]):
                 clear0, clear1 = k0 + RAIL_POST_SIZE / 2, k1 - RAIL_POST_SIZE / 2
                 mid = at((clear0 + clear1) / 2)
                 model.add(
                     extrude(rect_plan(mid[0], mid[1], u, (clear1 - clear0) / 2, BOTTOM_RAIL_W / 2), bottom_rail_y0, bottom_rail_y1),
-                    "railing",
+                    "rail",
                 )
                 count = max(0, math.floor((clear1 - clear0) / BALUSTER_SPACING))
                 step = (clear1 - clear0) / (count + 1)
                 b = BALUSTER_SIZE / 2
                 for k in range(1, count + 1):
                     p = at(clear0 + step * k)
-                    model.add(extrude(rect_plan(p[0], p[1], u, b, b), bottom_rail_y1 - EMBED, rail_top + EMBED), "railing")
+                    model.add(extrude(rect_plan(p[0], p[1], u, b, b), bottom_rail_y1 - EMBED, rail_top + EMBED), "baluster")
 
 
 def _build_stairs(model, layout, i, top):
@@ -557,7 +557,7 @@ def _build_stairs_local(model, top):
         tread_top = top - k * rise
         z_back = (k - 1) * STAIR_RUN
         # Riser above tread k (the bottom riser stands on the ground)
-        model.box(tread_x0, tread_top, z_back, tread_x1, tread_top + rise - STAIR_TREAD_T, z_back + STAIR_RISER_T, "railing")
+        model.box(tread_x0, tread_top, z_back, tread_x1, tread_top + rise - STAIR_TREAD_T, z_back + STAIR_RISER_T, "riser")
         if k < n_risers:
             model.box(
                 tread_x0, tread_top - STAIR_TREAD_T, z_back,
@@ -596,11 +596,11 @@ def _build_stairs_local(model, top):
         return [(z0, y0), (z1, y1), (z1, y1 + thickness), (z0, y0 + thickness)]
 
     for x in (xl, xr):
-        model.box(x - h, 0.0, z_bottom - h, x + h, nosing(post_face_bottom) + RAIL_HEIGHT + TOP_RAIL_T * 1.5, z_bottom + h, "railing")
-        model.add(profile_x(band(RAIL_HEIGHT, TOP_RAIL_T, rail_start, post_face_bottom), x - TOP_RAIL_W / 2, x + TOP_RAIL_W / 2), "railing")
+        model.box(x - h, 0.0, z_bottom - h, x + h, nosing(post_face_bottom) + RAIL_HEIGHT + TOP_RAIL_T * 1.5, z_bottom + h, "rail_post")
+        model.add(profile_x(band(RAIL_HEIGHT, TOP_RAIL_T, rail_start, post_face_bottom), x - TOP_RAIL_W / 2, x + TOP_RAIL_W / 2), "rail")
         model.add(
             profile_x(band(BOTTOM_RAIL_GAP, BOTTOM_RAIL_T, post_face_top, post_face_bottom), x - BOTTOM_RAIL_W / 2, x + BOTTOM_RAIL_W / 2),
-            "railing",
+            "rail",
         )
 
         count = max(0, math.floor((post_face_bottom - post_face_top) / BALUSTER_SPACING))
@@ -610,7 +610,7 @@ def _build_stairs_local(model, top):
             z = post_face_top + step * k
             y0 = nosing(z) + BOTTOM_RAIL_GAP + BOTTOM_RAIL_T - EMBED
             y1 = nosing(z) + RAIL_HEIGHT + EMBED
-            model.box(x - bh, y0, z - bh, x + bh, y1, z + bh, "railing")
+            model.box(x - bh, y0, z - bh, x + bh, y1, z + bh, "baluster")
 
 
 # ---------- the deck as the canvas exports it ----------

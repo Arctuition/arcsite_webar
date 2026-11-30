@@ -631,8 +631,8 @@ async function collectArEnv() {
 
 const MAX_PHOTO = 2048; // the long side the server analyses at (the canvas sends 2048 too)
 const photo = {
-  styles: [], // [{id, title}] from the server
-  style: "cedar",
+  styles: [], // DECK_STYLES
+  style: "english-country-cottage",
   source: null, // {blob, url, width, height}
   results: [], // [{id, style, blob, url}]
   selectedId: null,
@@ -644,13 +644,6 @@ const photo = {
 };
 let resultSeq = 0;
 
-fetch("/api/photo/styles")
-  .then((r) => r.json())
-  .then((styles) => {
-    photo.styles = styles;
-    if (state.step === 5) renderPhoto();
-  })
-  .catch(() => {});
 
 const styleTitle = (id) => photo.styles.find((s) => s.id === id)?.title || id;
 const selectedResult = () => photo.results.find((r) => r.id === photo.selectedId) || null;
@@ -796,14 +789,27 @@ async function generate(style, { fresh = false } = {}) {
 
 // ---------- drawing the deck from the photo's camera (three.js) ----------
 
-// Board colours per style (the GLB's three decking shades); the rest of the deck keeps its own colours
-const STYLE_DECKING = {
-  cedar: ["#b5764b", "#a8693f", "#c08356"],
-  composite: ["#8e908f", "#828584", "#9a9c9b"],
-  ipe: ["#5c3b27", "#503221", "#684431"],
-  white: ["#e9e7e1", "#dfddd6", "#f1efe9"],
-};
-const DECKING = ["decking_a", "decking_b", "decking_c"];
+// The canvas's five deck styles (arcsite_flutter/appfw_assets/deck_styles/<id>.json, as the 3D view draws them),
+// per part of the GLB: the painted parts in their sRGB colour, the wood ones in the mean colour of their texture
+// (the boards: three of its eight board variants, darker to lighter). Footings are not drawn.
+const DECK_STYLES = [
+  { id: "coastal-escape", title: "Coastal Escape", colors: {
+    decking_a: "#948c85", decking_b: "#9b938b", decking_c: "#a29b92", riser: "#999189", fascia: "#e7e7e5", framing: "#847c63",
+    rail_post: "#eaeae7", rail: "#eaeae7", baluster: "#353638" } },
+  { id: "modern-minimalist", title: "Modern Minimalist", colors: {
+    decking_a: "#50504a", decking_b: "#55544d", decking_c: "#595951", riser: "#54534d", fascia: "#464646", framing: "#847c63",
+    rail_post: "#2c2c2e", rail: "#2c2c2e", baluster: "#2c2c2e" } },
+  { id: "english-country-cottage", title: "English Country Cottage", colors: {
+    decking_a: "#84796a", decking_b: "#89806f", decking_c: "#8f8772", riser: "#887e6d", fascia: "#e5e1d6", framing: "#847c63",
+    rail_post: "#e7e6e1", rail: "#e7e6e1", baluster: "#e7e6e1" } },
+  { id: "scandinavian-hygge", title: "Scandinavian Hygge", metal: ["baluster"], colors: {
+    decking_a: "#a08f76", decking_b: "#a8977f", decking_c: "#af9e86", riser: "#a5947c", fascia: "#a5947c", framing: "#847c63",
+    rail_post: "#ae9e84", rail: "#ae9e84", baluster: "#c4c5c7" } },
+  { id: "natural-rustic", title: "Natural Rustic", colors: {
+    decking_a: "#7a4630", decking_b: "#804e32", decking_c: "#855334", riser: "#7e4a31", fascia: "#7e4a31", framing: "#847c63",
+    rail_post: "#3f352c", rail: "#3f352c", baluster: "#272729" } },
+];
+photo.styles = DECK_STYLES;
 let threeModules = null;
 const loadThree = () =>
   (threeModules ??= Promise.all([import("three"), import("three/addons/loaders/GLTFLoader.js")]).then(([THREE, loader]) => ({
@@ -816,15 +822,16 @@ async function drawDeck(view, style) {
   const { THREE, GLTFLoader } = await loadThree();
   const gltf = await new GLTFLoader().loadAsync(state.model.glb_url);
   const deck = gltf.scene;
-  const colours = STYLE_DECKING[style];
+  const look = DECK_STYLES.find((s) => s.id === style);
   deck.traverse((o) => {
     if (!o.isMesh) return;
-    if (o.material?.name === "concrete" || o.name === "concrete") o.visible = false;
+    const part = o.material?.name;
+    if (part === "concrete") o.visible = false;
     o.castShadow = o.receiveShadow = true;
-    const k = DECKING.indexOf(o.material?.name);
-    if (colours && k >= 0) {
+    if (look?.colors[part]) {
       o.material = o.material.clone();
-      o.material.color.set(colours[k]);
+      o.material.color.set(look.colors[part]);
+      if (look.metal?.includes(part)) Object.assign(o.material, { metalness: 0.6, roughness: 0.35 });
     }
   });
   const scene = new THREE.Scene();

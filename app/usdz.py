@@ -17,6 +17,13 @@ MATERIALS = {
     "decking_c": ((0.60, 0.41, 0.26), 0.75),
     "framing": ((0.64, 0.56, 0.42), 0.9),
     "railing": ((0.93, 0.92, 0.89), 0.6),
+    # Kept apart from framing and railing so the photo page can colour them as each deck style does (static/app.js);
+    # in AR they look as before
+    "fascia": ((0.64, 0.56, 0.42), 0.9),  # rim joists
+    "rail_post": ((0.93, 0.92, 0.89), 0.6),
+    "rail": ((0.93, 0.92, 0.89), 0.6),
+    "baluster": ((0.93, 0.92, 0.89), 0.6),
+    "riser": ((0.93, 0.92, 0.89), 0.6),
     "concrete": ((0.62, 0.62, 0.60), 0.95),
 }
 

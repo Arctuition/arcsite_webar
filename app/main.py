@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
 SHARED_DIR = ROOT / "shared"  # code shared with other clients (the Flutter SDK)
 GENERATED_DIR = ROOT / "generated"
-GEOMETRY_VERSION = 6  # bump to invalidate cached models after geometry changes
+GEOMETRY_VERSION = 7  # bump to invalidate cached models after geometry changes
 
 USDZ_MEDIA_TYPE = "model/vnd.usdz+zip"
 GLB_MEDIA_TYPE = "model/gltf-binary"
