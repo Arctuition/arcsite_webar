@@ -870,8 +870,12 @@ async function drawDeck(view, style) {
   const centre = box.getCenter(new THREE.Vector3());
   const radius = box.getSize(new THREE.Vector3()).length() / 2 + 2;
   scene.add(new THREE.HemisphereLight(0xffffff, 0x8c8a80, 1.3));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.4);
-  sun.position.copy(centre).add(new THREE.Vector3(-0.5, 1, 0.6).normalize().multiplyScalar(radius * 3));
+  // The photo's sun when the server read one (analyze's light: toward it in the plan frame, its share of this one),
+  // so the deck's shading and shadows agree with the photo's; else one from the front left.
+  const toward = view.light?.sun ? new THREE.Vector3(view.light.sun[0], view.light.sun[2], -view.light.sun[1])
+    : new THREE.Vector3(-0.5, 1, 0.6);
+  const sun = new THREE.DirectionalLight(0xffffff, 2.4 * (view.light?.sunShare ?? 1));
+  sun.position.copy(centre).add(toward.normalize().multiplyScalar(radius * 3));
   sun.target.position.copy(centre);
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);

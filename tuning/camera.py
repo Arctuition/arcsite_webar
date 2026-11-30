@@ -58,7 +58,13 @@ wall (its ground line, top edge, siding, window tops), each [[y, x], [y, x]]},
 (the box is the door opening itself, frame to frame, threshold to head),
  "existing_deck": null, or, for a deck, porch or patio already built against that wall: {"box": [ymin, xmin, ymax, xmax], \
 "surface_line": [[y, x], [y, x]] the left and right ends of the line where that wall meets the deck's floor, \
-"height_ft": how high that floor is above the ground (count the stair risers, about 7 inches each)}}"""
+"height_ft": how high that floor is above the ground (count the stair risers, about 7 inches each)},
+ "light": the sunlight in the photo, read from its shadows and lit faces: {"sun": where the sun is as seen from the \
+camera: "left", "right", "camera" (behind the photographer: the walls facing the camera are lit), "house" (behind the \
+house: the walls facing the camera are in shade), "camera-left", "camera-right", "house-left", "house-right", \
+"overhead", or "none" when there is no direct sunlight (overcast, dusk, night), \
+"height": "low", "middle" or "high" (how high the sun is), "shadows": "hard", "soft" or "none" (how crisp the shadows \
+the house and things cast are)}}"""
 
 
 # ---------------------------------------------------------------- analysis
@@ -704,6 +710,54 @@ def engine_camera(deck: dict, cam: dict, placement: dict) -> dict:
     eye = np.array(cam["eye"])
     return {"projection": "perspective", "eye": to_outline(eye), "target": to_outline(eye + look * 20),
             "up": to_outline(up, point=False), "fovDeg": cam["vfov_deg"]}
+
+
+SUN_SIDES = {  # toward the sun, across and into the picture (x right, z away from the camera)
+    "left": (-1, 0), "right": (1, 0), "camera": (0, -1), "house": (0, 1), "camera-left": (-1, -1),
+    "camera-right": (1, -1), "house-left": (-1, 1), "house-right": (1, 1), "overhead": (0, -1), "none": (0, -1)}
+SUN_HEIGHT_DEG = {"low": 20, "middle": 40, "high": 65}
+SUN_SHARE = {"hard": 1.0, "soft": 0.8, "none": 0.6}  # of the 3D view's sun: at 0.45 and 0.15 a deck under soft
+#                                                       light lost its shading and its shadow and read as a cut-out
+#                                                       (blind judges, 11-30); the light's direction does the work
+
+
+def voted_light(lights: list) -> dict | None:
+    """Of several readings' lights, each part as most of them saw it (the same photo read once as lit from the
+    camera's left, once from its right, 11-30); None without any."""
+    from collections import Counter
+
+    lights = [l for l in lights if isinstance(l, dict)]
+    if not lights:
+        return None
+    vote = lambda key: Counter(str(l.get(key)) for l in lights if l.get(key) is not None).most_common(1)
+    return {key: (vote(key)[0][0] if vote(key) else None) for key in ("sun", "height", "shadows")}
+
+
+def sun_light(deck: dict, cam: dict, marks: dict) -> dict | None:
+    """The photo's sun for the 3D view to draw the deck in (AR_Web_RenderDeckPhotoDiagram's sun and sunShare): toward
+    it in the deck's outline frame (as engine_camera), and its share of the view's own sun; None when the marks give
+    no light. The view's sun otherwise stands where it always does, and the deck's shading and shadows then disagree
+    with the photo's, which reads as pasted on (blind judges, 11-30)."""
+    from .describe import Frame
+
+    light = marks.get("light") if isinstance(marks.get("light"), dict) else None
+    side = str((light or {}).get("sun", "")).lower()
+    if side not in SUN_SIDES:
+        return None
+    rot = np.array(cam["rotation"])  # wall → camera
+    across, into = rot.T @ [1.0, 0, 0], rot.T @ [0, 0, 1.0]
+    across[1] = into[1] = 0
+    a, b = SUN_SIDES[side]
+    flat = a * across / np.linalg.norm(across) + b * into / np.linalg.norm(into)
+    flat /= np.linalg.norm(flat)
+    up = math.radians(80 if side in ("overhead", "none") else SUN_HEIGHT_DEG.get(str(light.get("height")), 40))
+    toward = flat * math.cos(up) + np.array([0.0, 1.0, 0.0]) * math.sin(up)  # wall frame: y up
+    f = Frame(deck)
+    x, y, z = toward
+    sun = [x * f.right[0] + z * f.out[0], x * f.right[1] + z * f.out[1], y]
+    shadows = "none" if side == "none" else str(light.get("shadows", "hard"))
+    return {"sun": [round(float(v), 4) for v in sun], "sunShare": SUN_SHARE.get(shadows, 1.0), "from": side,
+            "height": light.get("height"), "shadows": shadows}
 
 
 DETAIL_SIDE = 2048  # the long side of the deck's close-up: the 3D view draws at most 2048 (kMaxDiagramSide)

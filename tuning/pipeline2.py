@@ -487,9 +487,22 @@ def grade_curves(src, dst, mask, bins: int = 48):
     return curves
 
 
+def photo_grain(rgb, cap: float = 6.0) -> float:
+    """The photo's noise, as the standard deviation of its grey level (0-255) where it is flat: the median absolute
+    deviation of what a 1 px blur takes away, over the pixels with the least detail. At most [cap]."""
+    import cv2
+    import numpy as np
+
+    g = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    fine = g - cv2.GaussianBlur(g, (0, 0), 1.0)
+    detail = cv2.GaussianBlur(np.abs(cv2.Laplacian(cv2.GaussianBlur(g, (0, 0), 2.0), cv2.CV_32F)), (0, 0), 4.0)
+    flat = detail <= np.quantile(detail, 0.2)
+    return float(min(cap, 1.4826 * np.median(np.abs(fine[flat] - np.median(fine[flat])))))
+
+
 def beautify_back(output: bytes, composite: bytes, base: bytes, alpha, shade, tone: float = 0.012,
                   light: tuple[float, float] = (0.95, 1.2), hue: float = 2.0, lift: tuple[float, float] = (0.97, 1.5),
-                  expose: float = 12.0, gamma_min: float = 0.75,
+                  expose: float = 12.0, gamma_min: float = 0.75, soften: float = 0.5,
                   tint: float = 4.0, ring: float = 0.012, grow: float = 0.015, soft: float = 0.004,
                   darkest: float = 0.4) -> bytes:
     """blend_back that also takes the answer's retouch of the whole photo (the user, 11-30: brighter, nicer, the
@@ -501,6 +514,7 @@ def beautify_back(output: bytes, composite: bytes, base: bytes, alpha, shade, to
       turned white rails sage), so it stands in the photo's light, with the answer's
       shading on it as blend_back but held to [light] and [hue]: the answer recolours the deck as it brightens it (a
       green railing came out white, wooden stairs grey) and the deck's colours are the style's;
+    - the deck softened by [soften] px and given the photo's grain (photo_grain), as a camera would have taken it;
     - all of it lifted [expose] in mean brightness by a gamma on L (no lower than [gamma_min]): the model keeps a dusk
       photo as dark as it came;
     - around it, the graded photo darkened where the answer is darker still: its shadows, to [darkest], never less
@@ -555,6 +569,9 @@ def beautify_back(output: bytes, composite: bytes, base: bytes, alpha, shade, to
     for k in (1, 2):
         toned[..., k] = lc[..., k] + np.clip(over_deck(lo[..., k] - lc[..., k], sigma), -hue, hue)
     deck = cv2.cvtColor(toned.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+    if soften:  # the photo's softness and grain on the 3D view's crisp, clean pixels
+        deck = cv2.GaussianBlur(deck, (0, 0), soften)
+        deck += np.random.default_rng(0).normal(0.0, photo_grain(b), deck.shape[:2])[..., None]
 
     lum = lambda x: cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1.0, soft * w)) + 1
     dark = np.minimum(np.clip(lum(o) / lum(photo), darkest, 1.0), np.asarray(shade, np.float32))
@@ -565,6 +582,123 @@ def beautify_back(output: bytes, composite: bytes, base: bytes, alpha, shade, to
 
     mixed = deck * a[..., None] + ground * (1 - a[..., None])
     return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8)))
+
+
+def ai_deck_back(output: bytes, composite: bytes, base: bytes, alpha, shade, window: float = 0.02,
+                 shape: float = 0.004, agree: float = 0.6, flat: float = 3.0, chroma: float = 7.0,
+                 light: tuple[float, float] = (0.7, 1.45), tone: float = 0.006, hold: tuple[float, float] = (0.9, 1.2),
+                 hue: float = 3.0, feather: float = 0.002, part: tuple[float, float] = (10.0, 6.0),
+                 majority: float = 0.6, reach: float = 0.0, thin: float = 0.0,
+                 grain: tuple[float, float] = (255.0, 255.0), residual: float = 0.0, **kw) -> tuple[bytes, dict]:
+    """beautify_back with the image model's deck where it is the engine's deck made real (the user, 11-30: the deck
+    looked rendered; use the AI's, keeping its structure and geometry and its content): window by window over the
+    engine's deck, the answer is taken where
+    - its shapes are the engine's: the two pictures' L, blurred by [shape] of the width (the grain and seams the model
+      adds gone), correlate at least [agree] over a [window] of the width, or both are flat there (std < [flat]); a
+      flight of stairs turned, a post moved, a hot tub swapped fails;
+    - its colour is the engine's: the blurred a, b differ by less than [chroma] (a fascia painted as weathered wood
+      fails);
+    - its light is near: blurred L within [light] of the engine's;
+    and there its look is kept below [tone] of the width (grain, seams, occlusion, soft shading), held to [grain]
+    (L, a/b: a real grain is faint, a part a pixel off is not), over the engine's light and colour above it, the
+    light held to [hold] and the colour to [hue] of the engine's. The answer is first moved onto the engine's deck
+    by optical flow (no further than [reach] of the width), and faces thinner than [thin] of the width (balusters,
+    rails) stay the engine's. Elsewhere, and
+    always for the outline, the engine's deck as beautify_back has it. {share: of the deck taken from the answer}.
+
+    Not the default (11-30): judged blind on the same answers against the engine's deck, the answer's deck looks
+    more real (Flash 12-2, Pro 15-0) but changes content most of the time (14-15 of 16 votes): a painted fascia
+    turned weathered wood, a landing brick, balusters merged into a panel, a chair's frame recoloured; the window
+    checks catch moved stairs and added sofas, not those. Narrower takes ([reach] optical-flow alignment, [thin]
+    faces left to the engine, [grain] or [residual] bounds) kept the content and lost the realism, and the flow
+    smeared thin rails into a haze."""
+    import cv2
+    import numpy as np
+
+    done = np.asarray(Image.open(io.BytesIO(beautify_back(output, composite, base, alpha, shade, **kw))).convert("RGB"))
+    h, w = done.shape[:2]
+    o = np.asarray(Image.open(io.BytesIO(output)).convert("RGB").resize((w, h), Image.LANCZOS))
+    a = np.asarray(alpha).astype(np.float32) / 255.0
+    on = (a > 0.5).astype(np.float32)
+    if on.sum() < 50:
+        return _jpeg(Image.fromarray(done)), {"share": 0.0}
+    lab = lambda x: cv2.cvtColor(x, cv2.COLOR_RGB2LAB).astype(np.float32)
+    # The answer's thin parts sit a pixel or two off the engine's: its rail there is the lawn beside it, which
+    # turned white rails sage (blind QA, 11-30). It is moved onto the engine's deck by optical flow first, and where
+    # it would have to move more than [reach] of the width it is not taken.
+    still = np.ones((h, w), bool)
+    if reach:
+        flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(
+            cv2.cvtColor(done, cv2.COLOR_RGB2GRAY), cv2.cvtColor(o, cv2.COLOR_RGB2GRAY), None)
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        o = cv2.remap(o, gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        still = np.linalg.norm(flow, axis=2) <= reach * w
+    le, lo = lab(done), lab(o)
+
+    def over(x, sigma):  # a blur of x over the deck's pixels alone
+        return cv2.GaussianBlur(x * on, (0, 0), sigma) / np.maximum(cv2.GaussianBlur(on, (0, 0), sigma), 1e-3)
+
+    s = max(1.0, shape * w)
+    pe, po = over(le[..., 0], s), over(lo[..., 0], s)
+    k = max(5, int(window * w) | 1)
+    box = lambda x: cv2.blur(x, (k, k))
+    me, mo = box(pe), box(po)
+    ve, vo = np.maximum(box(pe * pe) - me * me, 0), np.maximum(box(po * po) - mo * mo, 0)
+    ncc = (box(pe * po) - me * mo) / np.sqrt(np.maximum(ve * vo, 1e-6))
+    shapes_agree = (ncc >= agree) | ((np.sqrt(ve) < flat) & (np.sqrt(vo) < flat))
+    sc = max(1.0, window * w / 2)
+    ce = np.stack([over(le[..., c], sc) for c in (1, 2)], -1)
+    co = np.stack([over(lo[..., c], sc) for c in (1, 2)], -1)
+    colour_agrees = np.linalg.norm(co - ce, axis=2) < chroma
+    ratio = (over(lo[..., 0], sc) + 1) / (over(le[..., 0], sc) + 1)
+    light_near = (ratio > light[0]) & (ratio < light[1])
+    take = (shapes_agree & colour_agrees & light_near & still & (on > 0)).astype(np.float32)
+    # Decided part by part, not window by window: half a fascia grained and half flat showed the seam. The engine
+    # draws each face of a part in one flat colour, so its pixels of one quantized colour that touch are one face,
+    # taken when most of it passed.
+    q = np.asarray(Image.open(io.BytesIO(composite)).convert("RGB").resize((w, h), Image.LANCZOS))
+    lq = lab(cv2.GaussianBlur(q, (0, 0), 1.0))
+    bins = (lq[..., 0] // part[0]).astype(np.int32) * 10000 + (lq[..., 1] // part[1]).astype(np.int32) * 100 \
+        + (lq[..., 2] // part[1]).astype(np.int32)
+    faces = np.zeros((h, w), np.int32)
+    nxt = 1
+    for v in np.unique(bins[on > 0]):
+        n, lab_ = cv2.connectedComponents(((bins == v) & (on > 0)).astype(np.uint8), connectivity=4)
+        faces[lab_ > 0] = lab_[lab_ > 0] + nxt - 1
+        nxt += n - 1
+    votes = np.bincount(faces.ravel(), weights=take.ravel(), minlength=nxt)
+    sizes = np.bincount(faces.ravel(), minlength=nxt)
+    passed = votes / np.maximum(sizes, 1) >= majority
+    passed[0] = False
+    take = passed[faces].astype(np.uint8)
+    take = cv2.morphologyEx(take, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    # only the wide parts of faces, between the engine's edges: thin ones (balusters, rails, a chair's frame) and
+    # the edges themselves stay the engine's, crisp, where the answer's look is its neighbours'
+    edges = cv2.Canny(cv2.GaussianBlur(q, (0, 0), 1.0), 20, 50) > 0
+    r = max(1, round(thin * w))
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    wide = cv2.morphologyEx(((on > 0) & ~edges).astype(np.uint8), cv2.MORPH_OPEN, disk)
+    if thin:
+        take &= wide
+    m = cv2.GaussianBlur(take.astype(np.float32), (0, 0), max(1.0, feather * w)) * on
+
+    t = max(1.0, tone * w)
+    real = lo.copy()
+    lo_low, le_low = over(lo[..., 0], t), over(le[..., 0], t)
+    if residual:  # the engine's deck with the answer's look as a bounded change of light, its colours the engine's
+        real[..., 0] = le[..., 0] + residual * np.tanh((lo[..., 0] - le[..., 0]) / residual)
+        for c in (1, 2):
+            real[..., c] = le[..., c] + np.clip(lo[..., c] - le[..., c], -hue, hue)
+    else:
+        real[..., 0] = (np.clip(lo[..., 0] - lo_low, -grain[0], grain[0])
+                        + np.clip(lo_low, le_low * hold[0], le_low * hold[1]))
+        for c in (1, 2):
+            ol, el = over(lo[..., c], t), over(le[..., c], t)
+            real[..., c] = np.clip(lo[..., c] - ol, -grain[1], grain[1]) + el + np.clip(ol - el, -hue, hue)
+    real = cv2.cvtColor(real.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+    mixed = real * m[..., None] + done.astype(np.float32) * (1 - m[..., None])
+    share = float((m > 0.5).sum() / max(on.sum(), 1))
+    return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8))), {"share": round(share, 3)}
 
 
 def cmd_compose(args) -> None:

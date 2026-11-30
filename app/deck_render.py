@@ -347,7 +347,8 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
                           "main_edge": r[2].get("main_edge"), "how": r[2].get("how"),
                           "fit_cost": round(float(r[1]["fit_cost"]), 5), "chosen": i == best}
                          for i, (s, r) in enumerate(readings)],
-            "failed_readings": errors + unfit}
+            "failed_readings": errors + unfit,
+            "lights": [r[0].get("light") for _, r in readings if isinstance(r[0].get("light"), dict)]}
 
 
 async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: float) -> dict:
@@ -371,6 +372,11 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     except Exception:  # noqa: BLE001 -- the rendering goes on without it
         log.warning("deck wall p2: no close-up camera", exc_info=True)
         detail = None
+    try:  # the photo's sun, which the 3D view draws the deck in rather than its own, as most readings saw it
+        light = camera.sun_light(_with_main_edge(req.deck, placement), cam, {"light": camera.voted_light(r["lights"])})
+    except Exception:  # noqa: BLE001 -- drawn in the view's own sun then
+        log.warning("deck wall p2: no light", exc_info=True)
+        light = None
     with _jobs_lock:
         _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
                          engine, clean, out, flow="p2")
@@ -381,7 +387,7 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
         "detect": {"verdict": r["verdict"], "text": r["detect_text"], "tries": r["detect_tries"],
                    "old_deck_seen": r["old_deck_seen"], "cleaned_by": r["cleaned_by"], "clean_moved": r["clean_moved"],
                    "old_box": r["old_box"], "restored": restored},
-        "readings": r["readings"], "failed_readings": r["failed_readings"], "detail": detail, "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
+        "readings": r["readings"], "failed_readings": r["failed_readings"], "detail": detail, "light": light, "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
         "seconds": seconds}}
     if r["clean"] is not None:
         files["clean.jpg"] = r["clean"]
@@ -389,7 +395,7 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     await run_in_threadpool(_write, out, files)
     log.info("deck wall p2 %s: %s on the %s photo (deck: %s), %.1f s", key, wall["label"], r["src"], r["verdict"], seconds)
     return {"job": key, "width": size[0], "height": size[1], "camera": engine, "wall": wall, "seconds": seconds,
-            **({"detail": detail} if detail else {})}
+            **({"detail": detail} if detail else {}), **({"light": light} if light else {})}
 
 
 class ComposeRequest(BaseModel):
@@ -551,10 +557,12 @@ async def render(req: ComposeRequest) -> dict:
                                                           fix)
     except providers.ProviderError as err:
         raise HTTPException(502, str(err)) from err
-    polished = None
+    polished, ai_deck = None, None
     if p2:  # the rest of the photo stays the photo
         polished = image
-        if blend:  # the engine's deck as drawn, with the answer's light on it and its shadows around it
+        if blend and prompt_name >= "p2e3":  # the answer's deck, part by part, where it is the engine's made real
+            image, ai_deck = await run_in_threadpool(pipeline2.ai_deck_back, image, composite, clean, alpha, p2["shadow"])
+        elif blend:  # the engine's deck as drawn, with the answer's light on it and its shadows around it
             back = pipeline2.beautify_back if prompt_name >= "p2e2" else pipeline2.blend_back
             image = await run_in_threadpool(back, image, composite, clean, alpha, p2["shadow"])
         else:  # only the deck and its shadow come from the answer
@@ -574,6 +582,7 @@ async def render(req: ComposeRequest) -> dict:
                  "retry": retry,
                  "camera": job.engine, "camera_height_ft": job.cam["camera_height_ft"], "placement": job.placement,
                  "attempts": attempts, "kept": scores, "passed": passed, "cleaned": job.clean is not None,
+                 "ai_deck": ai_deck,
                  "seconds": seconds, "clean_wait_s": clean_wait, "prompt": text}}
     if job.clean is not None:  # p2: the photo with the old deck's place from clean.jpg, which analyze kept
         files["base.jpg" if job.flow == "p2" else "clean.jpg"] = clean
