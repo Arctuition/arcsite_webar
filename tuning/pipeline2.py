@@ -462,6 +462,111 @@ def blend_back(output: bytes, composite: bytes, base: bytes, alpha, shade, tone:
     return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8)))
 
 
+def grade_curves(src, dst, mask, bins: int = 48):
+    """Per Lab channel, a monotone curve taking [src] to [dst] (both Lab, float, same size) on the [mask]'s pixels:
+    the median of dst over each src quantile bin, carried through 0-255. What a colour grade does to a picture
+    (exposure, contrast, warmth), from pixels that correspond, with nothing of the shapes in it."""
+    import numpy as np
+
+    curves = []
+    for k in range(3):
+        x, y = src[..., k][mask], dst[..., k][mask]
+        if x.size < 500:
+            curves.append(np.arange(256, dtype=np.float32))
+            continue
+        edges = np.unique(np.quantile(x, np.linspace(0, 1, bins + 1)))
+        idx = np.clip(np.searchsorted(edges, x, side="right") - 1, 0, len(edges) - 2)
+        xs = np.array([np.median(x[idx == i]) for i in range(len(edges) - 1) if (idx == i).any()])
+        ys = np.array([np.median(y[idx == i]) for i in range(len(edges) - 1) if (idx == i).any()])
+        ys = np.maximum.accumulate(ys)  # a grade keeps the order of tones
+        lut = np.interp(np.arange(256), xs, ys, left=np.nan, right=np.nan)
+        lo, hi = int(np.ceil(xs[0])), int(np.floor(xs[-1]))
+        lut[:lo] = np.arange(lo) + (ys[0] - xs[0])  # beyond the data, the nearest shift
+        lut[hi + 1:] = np.arange(hi + 1, 256) + (ys[-1] - xs[-1])
+        curves.append(lut.astype(np.float32))
+    return curves
+
+
+def beautify_back(output: bytes, composite: bytes, base: bytes, alpha, shade, tone: float = 0.012,
+                  light: tuple[float, float] = (0.95, 1.2), hue: float = 2.0, lift: tuple[float, float] = (0.97, 1.5),
+                  expose: float = 12.0, gamma_min: float = 0.75,
+                  tint: float = 4.0, ring: float = 0.012, grow: float = 0.015, soft: float = 0.004,
+                  darkest: float = 0.4) -> bytes:
+    """blend_back that also takes the answer's retouch of the whole photo (the user, 11-30: brighter, nicer, the
+    structure, geometry and things kept), and still no shape from it:
+    - the base photo graded as the answer graded it: per Lab channel a monotone curve (grade_curves) fitted on the
+      pixels away from the deck, the brightness held to [lift] of the photo's (never darker overall), the colour
+      shift to [tint];
+    - on the deck, the composite's pixels brightened by the same curve (not coloured: the photo's colour curves
+      turned white rails sage), so it stands in the photo's light, with the answer's
+      shading on it as blend_back but held to [light] and [hue]: the answer recolours the deck as it brightens it (a
+      green railing came out white, wooden stairs grey) and the deck's colours are the style's;
+    - all of it lifted [expose] in mean brightness by a gamma on L (no lower than [gamma_min]): the model keeps a dusk
+      photo as dark as it came;
+    - around it, the graded photo darkened where the answer is darker still: its shadows, to [darkest], never less
+      dark than the engine's own shadow."""
+    import cv2
+    import numpy as np
+
+    b = np.asarray(Image.open(io.BytesIO(base)).convert("RGB"))
+    h, w = b.shape[:2]
+    c = np.asarray(Image.open(io.BytesIO(composite)).convert("RGB").resize((w, h), Image.LANCZOS))
+    o = np.asarray(Image.open(io.BytesIO(output)).convert("RGB").resize((w, h), Image.LANCZOS))
+    a = np.asarray(alpha).astype(np.float32) / 255.0
+    on = (a > 0.03).astype(np.float32)
+    lab = lambda x: cv2.cvtColor(x, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lo, lc, lb = lab(o), lab(c), lab(b)
+
+    k1, k2 = max(3, int(ring * w) | 1), max(3, int(grow * w) | 1)
+    near = (cv2.dilate(on.astype(np.uint8), np.ones((k1 * 3, k1 * 3), np.uint8)) |
+            cv2.dilate((np.asarray(shade) < 0.97).astype(np.uint8), np.ones((k2 * 2, k2 * 2), np.uint8))) > 0
+    curves = grade_curves(cv2.GaussianBlur(lb, (0, 0), 1.5), cv2.GaussianBlur(lo, (0, 0), 1.5), ~near)
+    def grade(x, colour=True):  # Lab in, Lab out
+        out = x.copy()
+        q = np.clip(x, 0, 255).astype(np.uint8)
+        out[..., 0] = np.clip(curves[0][q[..., 0]], x[..., 0] * lift[0], x[..., 0] * lift[1] + 1)
+        for k in (1, 2) if colour else ():
+            out[..., k] = x[..., k] + np.clip(curves[k][q[..., k]] - x[..., k], -tint, tint)
+        return out
+
+    gb = grade(lb)
+    # The image model keeps a dusk photo as dark as it came (the garage photo: 55 of 100 in, 55 out, 11-30): the
+    # picture is lifted [expose] (of 255) in mean brightness, by a gamma on L, the shade most, white kept
+    mean = float(gb[..., 0].mean())
+    goal = min(255.0, mean + expose)
+    lo_g, hi_g = gamma_min, 1.0
+    for _ in range(20):
+        g = (lo_g + hi_g) / 2
+        lo_g, hi_g = (lo_g, g) if float((255 * (gb[..., 0] / 255) ** g).mean()) < goal else (g, hi_g)
+    gamma = (lo_g + hi_g) / 2
+    bright = lambda x: x.__setitem__((..., 0), 255 * (np.clip(x[..., 0], 0, 255) / 255) ** gamma) or x
+    photo = cv2.cvtColor(bright(gb).clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+    lc = bright(grade(lc, colour=False))  # the photo's colour curves on the deck's colours turned white rails sage
+
+    def over_deck(x, sigma):
+        num = cv2.GaussianBlur(x * on, (0, 0), sigma)
+        den = cv2.GaussianBlur(on, (0, 0), sigma)
+        return num / np.maximum(den, 1e-3)
+
+    sigma = max(1.0, tone * w)
+    ratio = np.clip((over_deck(lo[..., 0], sigma) + 1) / (over_deck(lc[..., 0], sigma) + 1), *light)
+    toned = lc.copy()
+    toned[..., 0] = np.clip(lc[..., 0] * ratio, 0, 255)
+    for k in (1, 2):
+        toned[..., k] = lc[..., k] + np.clip(over_deck(lo[..., k] - lc[..., k], sigma), -hue, hue)
+    deck = cv2.cvtColor(toned.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+
+    lum = lambda x: cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1.0, soft * w)) + 1
+    dark = np.minimum(np.clip(lum(o) / lum(photo), darkest, 1.0), np.asarray(shade, np.float32))
+    zone = (cv2.dilate(on.astype(np.uint8), np.ones((k1, k1), np.uint8)) |
+            cv2.dilate((np.asarray(shade) < 0.97).astype(np.uint8), np.ones((k2, k2), np.uint8))).astype(np.float32)
+    zone = cv2.GaussianBlur(zone, (0, 0), max(1.0, soft * w * 2))
+    ground = photo.astype(np.float32) * (1 - zone * (1 - dark))[..., None]
+
+    mixed = deck * a[..., None] + ground * (1 - a[..., None])
+    return _jpeg(Image.fromarray(mixed.clip(0, 255).astype(np.uint8)))
+
+
 def cmd_compose(args) -> None:
     d = OUT / "compose"
     d.mkdir(parents=True, exist_ok=True)

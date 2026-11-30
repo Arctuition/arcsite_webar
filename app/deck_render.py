@@ -66,8 +66,9 @@ MARK_READINGS = 3  # wall readings per picture, made at once: one reading of the
 RESTORE_MAX_SHARE = 0.4  # of the photo the deck-free picture may replace: real old decks took 5-27%; a doorstep or a
 #                          porch taken for one, 51-74% (the model's redrawn house), and then the photo is kept
 FLOW = os.environ.get("DECK_FLOW", "p2")  # "p2", or "two-step": the flow before 11-25 (v10j/v10k on the composite)
-P2_PROMPT = "p2e1"  # the deck kept as the engine drew it, the answer used only for light (blend_back); p2l2: the
-#                    model restyles the deck and that part is pasted back (paste_back)
+P2_PROMPT = "p2e2"  # the deck kept as the engine drew it, the photo graded and the deck lit as the answer retouched
+#                    them (beautify_back), the deck close up beside it when sent; p2e1: light and shadows only
+#                    (blend_back); p2l2: the model restyles the deck and that part is pasted back (paste_back)
 JOB_TTL_S = 30 * 60
 PROMPT_NAME = re.compile(r"[\w-]+")
 
@@ -365,6 +366,11 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
             "camera_height_ft": float(cam["camera_height_ft"]), "wall_length_ft": float(cam["wall_length_ft"]),
             "placement": placement, "existing_deck": base is not None and base is not photo, "solved_on": r["src"],
             "readings": len(r["readings"])}
+    try:  # the deck close up from the photo's eye, which the 3D view draws for the image model to see its parts by
+        detail = camera.detail_camera(_with_main_edge(req.deck, placement), cam, placement)
+    except Exception:  # noqa: BLE001 -- the rendering goes on without it
+        log.warning("deck wall p2: no close-up camera", exc_info=True)
+        detail = None
     with _jobs_lock:
         _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
                          engine, clean, out, flow="p2")
@@ -375,20 +381,23 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
         "detect": {"verdict": r["verdict"], "text": r["detect_text"], "tries": r["detect_tries"],
                    "old_deck_seen": r["old_deck_seen"], "cleaned_by": r["cleaned_by"], "clean_moved": r["clean_moved"],
                    "old_box": r["old_box"], "restored": restored},
-        "readings": r["readings"], "failed_readings": r["failed_readings"], "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
+        "readings": r["readings"], "failed_readings": r["failed_readings"], "detail": detail, "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
         "seconds": seconds}}
     if r["clean"] is not None:
         files["clean.jpg"] = r["clean"]
         files["base.jpg"] = base
     await run_in_threadpool(_write, out, files)
     log.info("deck wall p2 %s: %s on the %s photo (deck: %s), %.1f s", key, wall["label"], r["src"], r["verdict"], seconds)
-    return {"job": key, "width": size[0], "height": size[1], "camera": engine, "wall": wall, "seconds": seconds}
+    return {"job": key, "width": size[0], "height": size[1], "camera": engine, "wall": wall, "seconds": seconds,
+            **({"detail": detail} if detail else {})}
 
 
 class ComposeRequest(BaseModel):
     job: str
     deck_png: str = Field(description="the engine's render of the deck alone, transparent, base64 PNG")
     ground_png: str = Field(description="the same camera with the ground shown, base64 PNG")
+    detail_png: str | None = Field(None, description="the deck alone from analyze's detail camera, at its size, "
+                                                      "transparent, base64 PNG: the deck close up for the image model")
     style: str
     model: str | None = None
     prompt: str | None = None  # "auto" (default): v10k when the camera sees the deck floor, else v10j
@@ -408,6 +417,26 @@ def _render_png(name: str, data: bytes, size: tuple[int, int]) -> Image.Image:
 def _composite(clean: bytes, deck: Image.Image) -> bytes:
     out = io.BytesIO()
     Image.alpha_composite(Image.open(io.BytesIO(clean)).convert("RGBA"), deck).convert("RGB").save(out, "JPEG", quality=92)
+    return out.getvalue()
+
+
+def _detail_jpeg(data: bytes) -> bytes | None:
+    """The close-up of the deck as the image model sees it: cut to the deck with a margin, on light grey; None when
+    it is not an image or shows no deck."""
+    try:
+        im = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:  # noqa: BLE001 -- the rendering goes on without it
+        return None
+    box = im.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox()
+    if box is None:
+        return None
+    pad = round(0.04 * max(im.size))
+    box = (max(0, box[0] - pad), max(0, box[1] - pad), min(im.width, box[2] + pad), min(im.height, box[3] + pad))
+    im = im.crop(box)
+    flat = Image.new("RGBA", im.size, (232, 232, 232, 255))
+    flat.alpha_composite(im)
+    out = io.BytesIO()
+    flat.convert("RGB").save(out, "JPEG", quality=92)
     return out.getvalue()
 
 
@@ -464,6 +493,7 @@ async def render(req: ComposeRequest) -> dict:
         raise HTTPException(400, f"unknown prompt {prompt_name}")
     model = req.model or COMPOSE_MODEL
     deck_raw, ground_raw = _decode("deck_png", req.deck_png), _decode("ground_png", req.ground_png)
+    detail_raw = _decode("detail_png", req.detail_png) if req.detail_png else None
 
     def above() -> Image.Image:
         return inputs.above_ground(_render_png("deck_png", deck_raw, job.size), _render_png("ground_png", ground_raw, job.size))
@@ -496,11 +526,18 @@ async def render(req: ComposeRequest) -> dict:
         log.warning("deck compose: no stairs note", exc_info=True)
         stairs = camera.IN_VIEW_STAIRS
     template = template_path.read_text()
+    detail = None
+    if detail_raw is not None:
+        detail = await run_in_threadpool(_detail_jpeg, detail_raw)
+    # [[detail]] ... [[/detail]]: the close-up and what it is, only when the client drew one
+    template = re.sub(r"\[\[detail\]\](.*?)\[\[/detail\]\]", (lambda m: m.group(1)) if detail else "", template,
+                      flags=re.S)
     if "{furniture}" in template and not prompt_name.startswith("v10"):  # the p2 prompts list it only when seen
         seen = job.cam["camera_height_ft"] > float(job.deck["height_in"]) / 12 + FLOOR_SEEN_FT
         template = template.replace("{furniture}", pipeline2.furniture_block(furniture) if seen else "")
     try:
-        parts = build_parts(template, clean, {"composite": composite, "composite-clean": composite, "clean": clean},
+        parts = build_parts(template, clean, {"composite": composite, "composite-clean": composite, "clean": clean,
+                                              **({"detail": detail} if detail else {})},
                             deck_text, furniture, looks.get(req.style, ""), stairs)
     except KeyError as err:
         raise HTTPException(400, f"prompt {prompt_name} needs an image this flow does not have: {err}") from err
@@ -518,7 +555,8 @@ async def render(req: ComposeRequest) -> dict:
     if p2:  # the rest of the photo stays the photo
         polished = image
         if blend:  # the engine's deck as drawn, with the answer's light on it and its shadows around it
-            image = await run_in_threadpool(pipeline2.blend_back, image, composite, clean, alpha, p2["shadow"])
+            back = pipeline2.beautify_back if prompt_name >= "p2e2" else pipeline2.blend_back
+            image = await run_in_threadpool(back, image, composite, clean, alpha, p2["shadow"])
         else:  # only the deck and its shadow come from the answer
             image = await run_in_threadpool(pipeline2.paste_back, image, clean, alpha, p2["shadow"], 25, 8.0, True)
     jpeg = await run_in_threadpool(providers.as_jpeg, image)
@@ -539,6 +577,8 @@ async def render(req: ComposeRequest) -> dict:
                  "seconds": seconds, "clean_wait_s": clean_wait, "prompt": text}}
     if job.clean is not None:  # p2: the photo with the old deck's place from clean.jpg, which analyze kept
         files["base.jpg" if job.flow == "p2" else "clean.jpg"] = clean
+    if detail_raw is not None:
+        files["detail.png"] = detail_raw
     if polished is not None:
         files["polished.jpg"] = await run_in_threadpool(providers.as_jpeg, polished)
     await run_in_threadpool(_write, out, files)

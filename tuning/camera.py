@@ -706,6 +706,58 @@ def engine_camera(deck: dict, cam: dict, placement: dict) -> dict:
             "up": to_outline(up, point=False), "fovDeg": cam["vfov_deg"]}
 
 
+DETAIL_SIDE = 2048  # the long side of the deck's close-up: the 3D view draws at most 2048 (kMaxDiagramSide)
+DETAIL_MARGIN = 0.06  # around the deck in its close-up
+
+
+def detail_camera(deck: dict, cam: dict, placement: dict) -> dict | None:
+    """The deck close up as the photo sees it, for the image model to see its parts: from the photo's own eye (the
+    same faces of the deck show, the same parts hide each other), turned to the deck and narrowed to it, as much of it
+    as the photo shows. {camera (engine frame, as engine_camera), width, height}, the long side DETAIL_SIDE; None when
+    the deck is not in the picture."""
+    outline, stairs = deck_points(deck, placement)
+    floor = deck["height_in"] / 12
+    tall = max([r.get("height_in", 36) for r in deck.get("railing") or []] +
+               [f.get("height_in", 0) + f.get("base_in", 0) for f in deck.get("furniture") or []] + [36]) / 12
+    pts = ([(x, 0.0, z) for x, _, z in outline] + [(x, floor + tall + 0.3, z) for x, _, z in outline]
+           + [p for s in stairs for p in s])
+    px = project(cam, pts)
+    px = px[~np.isnan(px).any(axis=1)]
+    w, h = cam["size"]
+    if not len(px):
+        return None
+    u0, v0 = np.clip(px.min(axis=0), 0, [w, h])
+    u1, v1 = np.clip(px.max(axis=0), 0, [w, h])
+    if u1 - u0 < 2 or v1 - v0 < 2:
+        return None
+    f = cam["focal_px"]
+    ray = lambda u, v: np.array([(u - w / 2) / f, (v - h / 2) / f, 1.0])  # old camera frame: x right, y down, z ahead
+    corners = [ray(u, v) for u in (u0, u1) for v in (v0, v1)]
+    ahead = ray((u0 + u1) / 2, (v0 + v1) / 2)
+    ahead /= np.linalg.norm(ahead)
+    def frame(ahead):
+        down = np.array([0.0, 1.0, 0.0]) - ahead * ahead[1]  # the photo's down, square to the new view
+        down /= np.linalg.norm(down)
+        right = np.cross(down, ahead)  # x right, y down, z ahead, as the photo's camera frame
+        return right, down, [c @ right / (c @ ahead) for c in corners], [c @ down / (c @ ahead) for c in corners]
+
+    for _ in range(4):  # turn to the middle of the corners as the turned camera sees them
+        right, down, xs, ys = frame(ahead)
+        mid = ahead + right * (max(xs) + min(xs)) / 2 + down * (max(ys) + min(ys)) / 2
+        ahead = mid / np.linalg.norm(mid)
+    right, down, xs, ys = frame(ahead)
+    half_x = max(abs(x) for x in xs) * (1 + DETAIL_MARGIN)
+    half_y = max(abs(y) for y in ys) * (1 + DETAIL_MARGIN)
+    aspect = half_x / half_y
+    width, height = ((DETAIL_SIDE, max(1, round(DETAIL_SIDE / aspect))) if aspect >= 1
+                     else (max(1, round(DETAIL_SIDE * aspect)), DETAIL_SIDE))
+    half_y = half_x / (width / height)  # the frame's own aspect after rounding
+    turn = np.array([right, down, ahead])  # the photo's camera frame → the turned one
+    turned = {**cam, "rotation": (turn @ np.array(cam["rotation"])).tolist(),
+              "vfov_deg": math.degrees(2 * math.atan(half_y))}
+    return {"camera": engine_camera(deck, turned, placement), "width": int(width), "height": int(height)}
+
+
 # ---------------------------------------------------------------- overlay
 
 

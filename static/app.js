@@ -786,6 +786,7 @@ async function generate(style, { fresh = false } = {}) {
       try {
         const answer = await postJson("/api/deck/render", {
           job: view.job, deck_png: await toBase64(shots.deck), ground_png: await toBase64(shots.ground), style,
+          ...(shots.detail ? { detail_png: await toBase64(shots.detail) } : {}),
         }, controller.signal);
         if (photo.source !== source) return;
         const bytes = Uint8Array.from(atob(answer.image), (c) => c.charCodeAt(0));
@@ -844,7 +845,8 @@ const loadThree = () =>
     THREE, GLTFLoader: loader.GLTFLoader,
   })));
 
-// The deck alone and the deck on the ground, as PNG blobs at the photo's size. The camera is in the deck's plan frame
+// The deck alone and the deck on the ground, as PNG blobs at the photo's size, and the deck alone close up from
+// analyze's detail camera when it sent one. The camera is in the deck's plan frame
 // (feet, z up; deck.canvas_deck): GLB meters are (x, z, -y) * 0.3048. The footings (concrete) are never drawn.
 async function drawDeck(view, style) {
   const { THREE, GLTFLoader } = await loadThree();
@@ -882,11 +884,15 @@ async function drawDeck(view, style) {
 
   const FT = 0.3048;
   const at = ([x, y, z]) => new THREE.Vector3(x * FT, z * FT, -y * FT);
-  const { camera: c, width: w, height: h } = view;
-  const camera = new THREE.PerspectiveCamera(c.fovDeg, w / h, 0.05, 2000);
-  camera.position.copy(at(c.eye));
-  camera.up.copy(at(c.up).normalize());
-  camera.lookAt(at(c.target));
+  const cameraOf = (c, w, h) => {
+    const camera = new THREE.PerspectiveCamera(c.fovDeg, w / h, 0.05, 2000);
+    camera.position.copy(at(c.eye));
+    camera.up.copy(at(c.up).normalize());
+    camera.lookAt(at(c.target));
+    return camera;
+  };
+  const { camera: c, width: w, height: h, detail } = view;
+  let camera = cameraOf(c, w, h);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   try {
@@ -903,7 +909,16 @@ async function drawDeck(view, style) {
     const deckShot = await shot();
     scene.add(ground);
     const groundShot = await shot();
-    return { deck: deckShot, ground: groundShot };
+    // The deck alone close up from the photo's own eye, when the server sent a camera for it: the image model sees
+    // the deck's parts by it. The rendering goes on without it.
+    let detailShot = null;
+    if (detail?.camera && detail.width && detail.height) {
+      scene.remove(ground);
+      camera = cameraOf(detail.camera, detail.width, detail.height);
+      renderer.setSize(detail.width, detail.height, false);
+      detailShot = await shot().catch(() => null);
+    }
+    return { deck: deckShot, ground: groundShot, detail: detailShot };
   } finally {
     renderer.dispose();
     renderer.forceContextLoss();
