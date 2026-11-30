@@ -41,7 +41,8 @@ class Frame:
             a, b = pts[i], pts[(i + 1) % len(pts)]
             return math.dist(a, b)
 
-        main = max(house, key=length)
+        # main_edge: the house edge the photo's wall was found to be (camera.choose_wall); else the longest
+        main = deck["main_edge"] if deck.get("main_edge") in house else max(house, key=length)
         a, b = pts[main], pts[(main + 1) % len(pts)]
         dx, dy = (b[0] - a[0]) / length(main), (b[1] - a[1]) / length(main)
         self.out = (-dy, dx)  # the deck's inside is left of a counter-clockwise edge: away from the house

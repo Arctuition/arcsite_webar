@@ -127,6 +127,12 @@ def _house_wall(deck: dict) -> dict | None:
     return next((w for w in walls if w.get("edge") == main), walls[0])
 
 
+def _with_main_edge(deck: dict, placement: dict) -> dict:
+    """The deck as placed: with the house edge chosen as the photo's wall (camera.choose_wall), so describe, the stairs
+    note and the camera all measure along the same wall."""
+    return {**deck, "main_edge": placement["main_edge"]} if placement.get("main_edge") is not None else deck
+
+
 def _finite(values) -> bool:
     return all(isinstance(v, (int, float)) and math.isfinite(v) for v in values)
 
@@ -140,7 +146,11 @@ def _solve(marks: dict, jpeg: bytes, size: tuple[int, int], deck: dict) -> tuple
         cam = camera.solve(marks, w, h, camera.detect_lines(jpeg))
         if not _finite([cam["wall_length_ft"], cam["camera_height_ft"], cam["hfov_deg"]]) or cam["wall_length_ft"] <= 0:
             raise ValueError("the solved camera is degenerate (wall length or camera height is not usable)")
-        placement = camera.place(deck, cam, _house_wall(deck))
+        walls = [w for w in deck.get("walls") or [] if isinstance(w, dict) and "a" in w and "b" in w]
+        deck, placement, tried = camera.choose_wall(deck, cam, walls, _house_wall(deck),
+                                                    marks.get("side_wall"))
+        if tried:  # the deck is drawn along the wall chosen as the photo's: the job's deck carries it (main_edge)
+            placement = {**placement, "main_edge": deck["main_edge"], "walls_tried": tried}
         eng = camera.engine_camera(deck, cam, placement)
     except ValueError:
         raise
@@ -152,7 +162,7 @@ def _solve(marks: dict, jpeg: bytes, size: tuple[int, int], deck: dict) -> tuple
               "fovDeg": float(eng["fovDeg"])}
     if not _finite(engine["eye"] + engine["target"] + engine["up"] + [engine["fovDeg"]]):
         raise ValueError("the solved camera is degenerate (not finite)")
-    placement = {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in placement.items()}
+    placement = {k: (float(v) if isinstance(v, (int, float)) and k != "main_edge" else v) for k, v in placement.items()}
     problems = camera.fit_problems(deck, cam, placement)
     if problems:  # a deck mostly out of the picture, or shrunk to a dot by a broken camera, looks wrong however drawn
         raise PhotoDoesNotFit("this photo cannot show this deck: " + "; ".join(problems))
@@ -219,7 +229,8 @@ async def analyze(req: WallRequest) -> dict:
             "camera_height_ft": float(cam["camera_height_ft"]), "wall_length_ft": float(cam["wall_length_ft"]),
             "placement": placement, "existing_deck": existing}
     with _jobs_lock:
-        _jobs[key] = Job(time.time(), photo, size, req.deck, marks, cam, placement, engine, clean, out)
+        _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), marks, cam, placement, engine,
+                         clean, out)
     seconds = round(time.time() - t0, 1)
     solved = {k: v for k, v in cam.items() if k not in ("snapped_lines",)}
     await run_in_threadpool(_write, out, {"photo.jpg": photo, "deck.json": req.deck, "wall.json": {
@@ -320,7 +331,8 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
             "camera_height_ft": float(cam["camera_height_ft"]), "wall_length_ft": float(cam["wall_length_ft"]),
             "placement": placement, "existing_deck": r["clean"] is not None, "solved_on": r["src"]}
     with _jobs_lock:
-        _jobs[key] = Job(time.time(), photo, size, req.deck, r["marks"], cam, placement, engine, clean, out, flow="p2")
+        _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
+                         engine, clean, out, flow="p2")
     seconds = round(time.time() - t0, 1)
     solved = {k: v for k, v in cam.items() if k not in ("snapped_lines",)}
     files = {"photo.jpg": photo, "deck.json": req.deck, "wall.json": {

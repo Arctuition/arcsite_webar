@@ -490,6 +490,51 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
     return {"x_ft": spots[best], "width_ft": width, "how": best}
 
 
+SIDE_WALL_BONUS = 2.0  # the photo shows the other wall at the corner the deck goes round
+SIDE_WALL_MIN_LINE = 200  # its longest marked line, in the marks' 0-1000 units: real side walls gave 255-321 (11-30);
+#                           ones the model made up out of a porch roof or an entry recess at most 126
+IN_FRAME_WEIGHT = 0.1  # how much of the deck shows breaks ties only: the near corner always shows more
+MAIN_WALL_BONUS = 0.5  # the longest house wall unless the photo says otherwise (what was assumed before 11-30)
+
+
+def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, side_wall: dict | None = None):
+    """Which of the design's house walls the photo's wall is, for a deck on two or more of them (a deck round a
+    corner can be photographed from either side; the canvas has no left or right shape to tell). Each wall with a run
+    is tried as the photo's: the deck placed by it (place), then scored by the photo's evidence -- the other wall seen
+    at the corner the deck goes round (marks.side_wall, when its lines are long enough to be a wall), else the longest
+    house wall, as before; how much of the deck the picture shows breaks ties; problems (fit_problems) rule a wall out.
+    The photo wall's length is no evidence: the model often marks a section of the house (its entry), and a design
+    wall twice as long flipped a placement the user had liked (11-30). Returns (the deck with that wall as its
+    main_edge, the placement, a row per wall tried)."""
+    from .describe import _edge_no
+
+    house = {_edge_no(e) for e in (deck.get("ledger") or []) + (deck.get("house") or [])}
+    tried = [w for w in walls if w.get("edge") in house]
+    if len(tried) < 2:
+        return deck, place(deck, cam, default), []
+    side_lines = [math.dist(*ln) for ln in (side_wall or {}).get("lines") or [] if len(ln) == 2]
+    side_wall_end = (side_wall or {}).get("end") if max(side_lines, default=0) >= SIDE_WALL_MIN_LINE else None
+    rows = []
+    for w in tried:
+        d = {**deck, "main_edge": w["edge"]}
+        pl = place(d, cam, w)
+        score, why = 0.0, []
+        if side_wall_end and pl.get("past_corner") == side_wall_end:
+            score += SIDE_WALL_BONUS
+            why.append(f"side wall seen at its {side_wall_end} corner")
+        share = in_frame(d, cam, pl)
+        score += IN_FRAME_WEIGHT * share
+        if default is not None and w["edge"] == default.get("edge"):
+            score += MAIN_WALL_BONUS
+        problems = fit_problems(d, cam, pl)
+        rows.append({"edge": w["edge"], "score": round(score, 3), "in_frame": round(share, 2), "how": pl["how"],
+                     "why": why, "problems": problems, "_deck": d, "_placement": pl})
+    best = max(rows, key=lambda r: (not r["problems"], r["score"]))
+    for r in rows:
+        r["chosen"] = r is best
+    return best["_deck"], best["_placement"], [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+
+
 def in_frame(deck: dict, cam: dict, placement: dict) -> float:
     """The share of the deck's floor that falls inside the picture."""
     import cv2
