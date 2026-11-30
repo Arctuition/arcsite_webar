@@ -69,6 +69,13 @@
     </a>
     <p class="ar-note" id="ar-https" hidden>AR on Android needs this page opened over HTTPS.</p>
     <p class="ar-note" id="ar-diag" hidden></p>
+    <!-- Android AR runs through <model-viewer>: WebXR in the browser, else Scene Viewer. The viewer is
+         laid out off-screen so it can load the model and start AR; when AR can't open it is shown here
+         as an interactive 3D view instead. -->
+    <div class="ar-3d" id="ar-3d">
+      <model-viewer id="ar-viewer" alt="Deck" ar ar-modes="webxr scene-viewer" ar-scale="fixed" ar-placement="floor"
+                    camera-controls loading="eager" shadow-intensity="1"></model-viewer>
+    </div>
     <button class="secondary" id="show-in-photo">
       <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h3l2-2.5h6L17 7h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13.5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
       Show in Photo
