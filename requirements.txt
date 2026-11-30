@@ -4,3 +4,4 @@ usd-core
 segno
 numpy
 pillow
+opencv-python-headless
