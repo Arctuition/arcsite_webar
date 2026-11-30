@@ -61,6 +61,10 @@ CLEAN_MODEL = "gemini-3.1-flash-image"
 COMPOSE_MODEL = "gemini-3.1-flash-image"
 WALL_TRIES = 2
 DETECT_TRIES = 2  # the model says DECK but sends no image about one call in seven; asked once more
+MARK_READINGS = 3  # wall readings per picture, made at once: one reading of the garage photo in four was 2-3x off in
+#                    scale or took the other wall (11-30); of three, the one most agree with was off in 1.3% of draws
+RESTORE_MAX_SHARE = 0.4  # of the photo the deck-free picture may replace: real old decks took 5-27%; a doorstep or a
+#                          porch taken for one, 51-74% (the model's redrawn house), and then the photo is kept
 FLOW = os.environ.get("DECK_FLOW", "p2")  # "p2", or "two-step": the flow before 11-25 (v10j/v10k on the composite)
 P2_PROMPT = "p2e1"  # the deck kept as the engine drew it, the answer used only for light (blend_back); p2l2: the
 #                    model restyles the deck and that part is pasted back (paste_back)
@@ -70,6 +74,7 @@ PROMPT_NAME = re.compile(r"[\w-]+")
 _jobs: dict[str, "Job"] = {}
 _jobs_lock = threading.Lock()
 _cleaner = cf.ThreadPoolExecutor(max_workers=4, thread_name_prefix="deck-clean")
+_marker = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="deck-marks")  # the readings of both pictures at once
 
 
 @dataclass
@@ -257,28 +262,39 @@ def _detect(photo: bytes) -> dict:
 
 def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
     """Steps 1-3 of the p2 flow: {verdict, clean (None without a deck), src, marks, cam, placement, engine}, raising
-    HTTPException when no source gives a camera that can hold the deck."""
+    HTTPException when no source gives a camera that can hold the deck. Each source (the photo, and the photo without
+    its old deck) is marked MARK_READINGS times at once, and the camera the readings agree on most is taken."""
     def solve(jpeg: bytes):
         marks = camera.mark_wall(jpeg)
         if not isinstance(marks, dict):
             raise ValueError("the wall analysis answer is not a JSON object")
         return (marks, *_solve(marks, jpeg, size, deck))
 
+    def read(jpeg: bytes) -> list:
+        return [_marker.submit(solve, jpeg) for _ in range(MARK_READINGS)]
+
+    def outcomes(futs: list) -> list:  # (reading or None, error or None) per future, in order
+        out = []
+        for fut in futs:
+            try:
+                out.append((fut.result(), None))
+            except (ValueError, gemini.GeminiError) as err:  # PhotoDoesNotFit too
+                out.append((None, err))
+        return out
+
     detect = _cleaner.submit(_detect, photo)
     sources = {"original": photo}
-    futures = {"original": _cleaner.submit(solve, photo)}
+    futures = {"original": read(photo)}
     det = detect.result()
     clean = det["image"] if det["verdict"] == "DECK" else None
+    original = None if clean is not None else outcomes(futures["original"])  # waited for only when they decide
     if clean is None:
-        # The detection said DECK and sent no picture, failed outright, or said NONE: the wall marks, made at the
-        # same time, say whether the photo has a deck too, and either seeing one is enough (a 0.6 ft platform deck
-        # the detection called NONE, 11-29). Going on with the deck still in the photo puts the new deck on top of it.
-        has_deck = det["verdict"] == "DECK"
-        if not has_deck:
-            try:
-                has_deck = bool(futures["original"].result()[0].get("existing_deck"))
-            except Exception:  # noqa: BLE001 -- the wall loop below reports it
-                pass
+        seen = [r[0].get("existing_deck") for r, _ in original if r is not None]
+        # The detection said DECK and sent no picture, failed outright, or said NONE: the wall readings, made at the
+        # same time, say whether the photo has a deck too (a 0.6 ft platform deck the detection called NONE, 11-29),
+        # when most of them see one: a single reading has called a doorstep a deck (the garage photo, 11-30). Going on
+        # with a deck still in the photo puts the new deck on top of it.
+        has_deck = det["verdict"] == "DECK" or (bool(seen) and sum(bool(s) for s in seen) * 2 > len(seen))
         if has_deck:
             try:
                 clean = inputs.clean_photo(photo, CLEAN_MODEL)
@@ -287,34 +303,50 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
                 log.warning("deck wall p2: the photo's deck could not be removed: %s", err)
                 raise HTTPException(502, "the photo has a deck that could not be removed; try again") from err
     if clean is not None:
+        # The image model shifts and zooms the picture a little when it removes a deck (up to 56 px and 2.5%, 11-30):
+        # marked as it came, the camera is found for that picture, and the deck lands off its place in the photo.
+        clean, det["clean_moved"] = pipeline2.register(clean, photo, Image.new("L", size, 0))
         sources["cleaned"] = clean
-        futures["cleaned"] = _cleaner.submit(solve, clean)
+        futures["cleaned"] = read(clean)
 
-    errors, unfit, found = [], [], {}
-    for attempt in range(WALL_TRIES):  # the marks differ from call to call; a source that failed is asked once more
-        for src, fut in futures.items():
-            try:
-                found[src] = fut.result()
-            except PhotoDoesNotFit as err:
-                unfit.append(str(err))
-            except (ValueError, gemini.GeminiError) as err:
-                errors.append(f"{src}: {err}")
-        if found or attempt + 1 == WALL_TRIES:
+    if original is None:
+        original = outcomes(futures["original"])
+    seen = [r[0].get("existing_deck") for r, _ in original if r is not None]
+    readings, errors, unfit = [], [], []
+    done = {"original": original}
+    for attempt in range(WALL_TRIES):  # the marks differ from call to call; with none usable, all are asked again
+        for src, futs in futures.items():
+            for reading, err in done.get(src) or outcomes(futs):
+                if reading is not None:
+                    readings.append((src, reading))
+                elif isinstance(err, PhotoDoesNotFit):
+                    unfit.append(str(err))
+                else:
+                    errors.append(f"{src}: {err}")
+        if readings or attempt + 1 == WALL_TRIES:
             break
         log.warning("deck wall p2: try %d of %d gave no camera: %s", attempt + 1, WALL_TRIES, errors + unfit)
-        futures = {src: _cleaner.submit(solve, jpeg) for src, jpeg in sources.items()}
-    if not found:
+        futures, done = {src: read(jpeg) for src, jpeg in sources.items()}, {}
+    if not readings:
         raise HTTPException(422, unfit[-1] if unfit else "; ".join(errors[-2:]))
-    src = min(found, key=lambda k: float(found[k][1]["fit_cost"]))
-    marks, cam, placement, engine = found[src]
-    old_box = None  # where the photo's old deck is, by the marks on the original photo (the cleaned one has none)
-    if "original" in found:
-        old_box = (found["original"][0].get("existing_deck") or {}).get("box")
+    centre = [sum(p[i] for p in deck["outline"]) / len(deck["outline"]) for i in range(2)]
+    best = camera.agreed_reading([{"cam": r[1], "engine": r[3]} for _, r in readings], centre)
+    src, (marks, cam, placement, engine) = readings[best]
+    # where the photo's old deck is, by a reading of the original photo that sees it (the cleaned one has none)
+    old_box = next((r[0]["existing_deck"].get("box") for s, r in readings
+                    if s == "original" and isinstance(r[0].get("existing_deck"), dict)
+                    and r[0]["existing_deck"].get("box")), None)
     return {"verdict": det["verdict"], "detect_text": det.get("text"), "detect_tries": det.get("tries"), "old_box": old_box,
             "cleaned_by": det.get("cleaned_by", "detect_clean" if clean is not None else None),
+            "clean_moved": det.get("clean_moved"), "old_deck_seen": [bool(s) for s in seen],
             "clean": clean, "src": src, "marks": marks,
             "cam": cam, "placement": placement, "engine": engine,
-            "fit_costs": {k: round(float(v[1]["fit_cost"]), 5) for k, v in found.items()}}
+            "readings": [{"source": s, "scale_from": r[1]["scale_from"], "wall_length_ft": round(float(r[1]["wall_length_ft"]), 1),
+                          "camera_height_ft": round(float(r[1]["camera_height_ft"]), 1),
+                          "main_edge": r[2].get("main_edge"), "how": r[2].get("how"),
+                          "fit_cost": round(float(r[1]["fit_cost"]), 5), "chosen": i == best}
+                         for i, (s, r) in enumerate(readings)],
+            "failed_readings": errors + unfit}
 
 
 async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: float) -> dict:
@@ -322,6 +354,8 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     clean, base, restored = None, None, None
     if r["clean"] is not None:  # the photo itself, with the model's picture only where the old deck was
         base, restored = await run_in_threadpool(pipeline2.restore_photo, photo, r["clean"], r["old_box"])
+        if restored.get("share", 0) > RESTORE_MAX_SHARE:  # not an old deck taken away but the house redrawn
+            base, restored = photo, {**restored, "kept_photo": f"would replace {restored['share']:.0%} of it"}
         clean = cf.Future()
         clean.set_result(base)
     key = secrets.token_urlsafe(12)
@@ -329,7 +363,8 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     cam, placement, engine = r["cam"], r["placement"], r["engine"]
     wall = {"label": r["marks"].get("label"), "hfov_deg": float(cam["hfov_deg"]),
             "camera_height_ft": float(cam["camera_height_ft"]), "wall_length_ft": float(cam["wall_length_ft"]),
-            "placement": placement, "existing_deck": r["clean"] is not None, "solved_on": r["src"]}
+            "placement": placement, "existing_deck": base is not None and base is not photo, "solved_on": r["src"],
+            "readings": len(r["readings"])}
     with _jobs_lock:
         _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
                          engine, clean, out, flow="p2")
@@ -338,8 +373,9 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     files = {"photo.jpg": photo, "deck.json": req.deck, "wall.json": {
         "job": key, "flow": "p2", "size": size,
         "detect": {"verdict": r["verdict"], "text": r["detect_text"], "tries": r["detect_tries"],
-                   "cleaned_by": r["cleaned_by"], "old_box": r["old_box"], "restored": restored},
-        "fit_costs": r["fit_costs"], "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
+                   "old_deck_seen": r["old_deck_seen"], "cleaned_by": r["cleaned_by"], "clean_moved": r["clean_moved"],
+                   "old_box": r["old_box"], "restored": restored},
+        "readings": r["readings"], "failed_readings": r["failed_readings"], "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
         "seconds": seconds}}
     if r["clean"] is not None:
         files["clean.jpg"] = r["clean"]

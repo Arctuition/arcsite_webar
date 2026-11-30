@@ -535,6 +535,38 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
     return best["_deck"], best["_placement"], [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 
 
+# ---------------------------------------------------------------- several readings of one photo
+
+GUESSED_SCALE_COST = 1.0  # a camera scaled by its assumed 5 ft height, not a door, counts as this far off the others:
+#                           on the garage photo (11-30) 4 of 19 readings had no door on their wall and came out 2-3x
+#                           too near or too far (the deck drawn twice its size), the 14 scaled by the door agreed
+
+
+def camera_gap(a: dict, b: dict, centre) -> float:
+    """How differently two engine cameras (outline feet) show the deck: the eyes' distance over their mean distance
+    from the deck's centre, plus the angle between where they look (radians), plus the ratio of their fields of view."""
+    ea, eb = np.array(a["eye"], float), np.array(b["eye"], float)
+    c = np.array([centre[0], centre[1], 0.0])
+    reach = (np.linalg.norm(ea - c) + np.linalg.norm(eb - c)) / 2
+    la, lb = np.array(a["target"], float) - ea, np.array(b["target"], float) - eb
+    cos = float(la @ lb / (np.linalg.norm(la) * np.linalg.norm(lb)))
+    return (float(np.linalg.norm(ea - eb)) / max(reach, 1.0) + math.acos(max(-1.0, min(1.0, cos)))
+            + abs(math.log(float(a["fovDeg"]) / float(b["fovDeg"]))))
+
+
+def agreed_reading(readings: list[dict], centre) -> int:
+    """Of several readings of one photo (each {cam, engine}), the index of the one the others agree with most: the
+    least summed camera_gap to the rest, a camera scaled by the assumed height rather than a door counted as
+    GUESSED_SCALE_COST further off. The image model marks a photo differently from call to call (the same garage
+    photo, 11-30: its wall 6.9-18.9 ft long, a side wall seen at one end, the other or neither); one reading is a draw,
+    the one most agree with is what the photo shows."""
+    def cost(i):
+        r = readings[i]
+        guessed = 0.0 if "door" in str(r["cam"].get("scale_from")) else GUESSED_SCALE_COST
+        return sum(camera_gap(r["engine"], o["engine"], centre) for o in readings if o is not r) + guessed
+    return min(range(len(readings)), key=cost)
+
+
 def in_frame(deck: dict, cam: dict, placement: dict) -> float:
     """The share of the deck's floor that falls inside the picture."""
     import cv2
