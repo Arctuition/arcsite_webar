@@ -111,10 +111,20 @@ def _as_jpeg_photo(data: bytes) -> tuple[bytes, tuple[int, int]]:
 
 
 def _house_wall(deck: dict) -> dict | None:
-    """The engine's exported wall run on the deck's ledger edge, else the first one, else none (old engines)."""
+    """The exported wall run on the deck's main house edge -- the one describe.Frame measures along (the longest of
+    the ledger and house edges) -- else the first one, else none (old engines). Not simply the first: for a deck
+    wrapping a corner the first can be the side wall, which runs across the frame's x, so both its ends seemed past
+    the deck's (webar's L deck, 11-29: put past the photo's left corner instead of its right one)."""
     walls = [w for w in deck.get("walls") or [] if isinstance(w, dict) and "a" in w and "b" in w]
-    ledger = {_edge_no(e) for e in deck.get("ledger") or []}
-    return next((w for w in walls if w.get("edge") in ledger), walls[0] if walls else None)
+    if not walls:
+        return None
+    try:
+        pts = deck["outline"]
+        house = [_edge_no(e) for e in (deck.get("ledger") or []) + (deck.get("house") or [])]
+        main = max(house, key=lambda i: math.dist(pts[i], pts[(i + 1) % len(pts)]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        return walls[0]
+    return next((w for w in walls if w.get("edge") == main), walls[0])
 
 
 def _finite(values) -> bool:
@@ -248,10 +258,10 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
     futures = {"original": _cleaner.submit(solve, photo)}
     det = detect.result()
     clean = det["image"] if det["verdict"] == "DECK" else None
-    if clean is None and det["verdict"] != "NONE":
-        # The detection said DECK and sent no picture, or failed outright: the wall marks, made at the same time,
-        # say whether the photo has a deck. Going on with the deck still in the photo puts the new deck on top
-        # of it, and only the new deck's part is pasted back, the old one showing around it.
+    if clean is None:
+        # The detection said DECK and sent no picture, failed outright, or said NONE: the wall marks, made at the
+        # same time, say whether the photo has a deck too, and either seeing one is enough (a 0.6 ft platform deck
+        # the detection called NONE, 11-29). Going on with the deck still in the photo puts the new deck on top of it.
         has_deck = det["verdict"] == "DECK"
         if not has_deck:
             try:
