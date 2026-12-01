@@ -5,7 +5,7 @@ assets/fence): a panel 6 ft wide and 3 ft tall that is stretched to the fence he
 post, narrowed a little to divide the run evenly; and a post that takes the panel's height scale (as
 ARFenceSceneBuilder does: it stands a little above the panels). Panels run post centre to post centre.
 
-A fence is one straight section (a few panels, to judge the look up close) or the whole fence around a rectangular
+A fence is one section (the smallest unit: a panel between two posts, to judge the look up close) or the whole fence around a rectangular
 yard. Each fence type comes in several finishes; the USDZ carries them all as a "Material" variant set, which AR
 Quick Look offers in its own menu (like Apple's baseball glove sample), and each finish gets a GLB of its own for
 <model-viewer> and Scene Viewer, which have no such menu.
@@ -26,7 +26,7 @@ from pxr import Usd, UsdGeom
 FT = 0.3048
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "fence"
 PANEL_WIDTH_FT = 6  # the panels' own width; a run gets as many panels as it needs to keep them at most this wide
-SECTION_PANELS = 3  # a section: three panels between four posts
+SECTION_PANELS = 1  # a section: the smallest unit, one panel between two posts
 HEIGHTS_FT = (4, 5, 6, 8)
 TEXTURE_SIZE = 1024
 

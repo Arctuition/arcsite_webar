@@ -21,7 +21,7 @@ from .fence import FINISHES, HEIGHTS_FT, build_fence
 from .fence_export import write_fence_glb, write_fence_usdz
 
 GENERATED_DIR = Path(__file__).resolve().parent.parent / "generated" / "fence"
-FENCE_VERSION = 3  # bump to invalidate cached models after geometry or material changes
+FENCE_VERSION = 4  # bump to invalidate cached models after geometry or material changes
 MEDIA_TYPES = {"usdz": "model/vnd.usdz+zip", "glb": "model/gltf-binary"}
 
 router = APIRouter()
@@ -31,7 +31,7 @@ _locks_lock = threading.Lock()
 
 class FenceRequest(BaseModel):
     type: Literal["wood", "vinyl"]
-    layout: Literal["section", "full"]  # one straight section, or the whole fence around the yard
+    layout: Literal["section", "full"]  # one panel between two posts, or the whole fence around the yard
     width_ft: int = Field(ge=12, le=200)
     depth_ft: int = Field(ge=12, le=200)
     height_ft: int

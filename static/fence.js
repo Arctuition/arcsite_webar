@@ -1,6 +1,6 @@
 "use strict";
 
-// Fence AR preview: a yard size, a fence type and height, then the fence in 3D and in AR, as one straight section or
+// Fence AR preview: a yard size, a fence type and height, then the fence in 3D and in AR, as one section (a panel between two posts) or
 // the whole fence around the yard. The server builds the models from the iOS app's fence panels and posts
 // (app/fence.py). On iPhone the USDZ carries every finish as a material variant, so AR Quick Look switches finishes
 // from its own menu; Android's viewers have no such menu, so there each finish is a GLB of its own, chosen here.
@@ -17,7 +17,7 @@ const TYPES = [
   { id: "vinyl", name: "Vinyl Privacy", img: "/static/fence/vinyl.png" },
 ];
 const HEIGHTS = [4, 5, 6, 8]; // mirrors app/fence.py HEIGHTS_FT
-const SECTION_FT = 18; // three 6 ft panels (app/fence.py SECTION_PANELS)
+const SECTION_FT = 6; // one 6 ft panel between two posts (app/fence.py SECTION_PANELS)
 
 const state = { step: 1, size: null, type: "wood", height: 6, layout: "full", finish: null, fence: null };
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -47,6 +47,7 @@ function go(step) {
 $("#back").addEventListener("click", () => (state.step === 1 ? location.assign("/") : go(state.step - 1)));
 
 const fmtFt = (ft) => `${Math.round(ft)}′`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // ---------- step 1: yard size ----------
 
@@ -160,7 +161,7 @@ function renderPreview() {
   const where = state.layout === "section"
     ? `one ${SECTION_FT} ft section`
     : `${fmtFt(state.size.w)} × ${fmtFt(state.size.d)} yard, ${Math.round(fence.length_ft)} ft`;
-  $("#summary").textContent = `${type} · ${fmtFt(state.height)} tall · ${where} · ${fence.panels} panels, ${fence.posts} posts`;
+  $("#summary").textContent = `${type} · ${fmtFt(state.height)} tall · ${where} · ${plural(fence.panels, "panel")}, ${plural(fence.posts, "post")}`;
 
   const chips = $("#finishes");
   chips.innerHTML = "";
