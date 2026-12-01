@@ -55,12 +55,11 @@
       <button data-layout="section">One section</button>
       <button data-layout="full">Whole fence</button>
     </div>
-    <p class="fence-summary" id="summary"></p>
     <div class="fence-3d" id="fence-3d">
       <model-viewer id="viewer" alt="Fence" camera-controls loading="eager" shadow-intensity="1" exposure="0.95"
                     camera-orbit="-30deg 62deg 80%"
                     environment-image="neutral" interaction-prompt="none"></model-viewer>
-      <div class="viewer-busy" id="viewer-busy"><span class="spinner small"></span></div>
+      <div class="viewer-busy" id="viewer-busy"><span class="spinner"></span><span>Building the fence…</span></div>
     </div>
     <div class="field-label finish-label">Finish</div>
     <div class="chips finishes" id="finishes"></div>
@@ -68,7 +67,7 @@
       <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
       AR Preview
     </button>
-    <p class="ar-note" id="ar-note"></p>
+    <p class="error" id="preview-error" hidden></p>
   </section>
 </main>
 

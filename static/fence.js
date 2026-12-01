@@ -17,7 +17,6 @@ const TYPES = [
   { id: "vinyl", name: "Vinyl Privacy", img: "/static/fence/vinyl.png" },
 ];
 const HEIGHTS = [4, 5, 6, 8]; // mirrors app/fence.py HEIGHTS_FT
-const SECTION_FT = 6; // one 6 ft panel between two posts (app/fence.py SECTION_PANELS)
 
 const state = { step: 1, size: null, type: "wood", height: 6, layout: "full", finish: null, fence: null };
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -26,7 +25,12 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const quickLook = ArcsiteQuickLook.isSupported();
 const isAndroid = /Android/i.test(navigator.userAgent);
 // <model-viewer> shows the fence on the page everywhere, and runs AR on Android (WebXR, else Scene Viewer)
-import("/static/vendor/model-viewer.min.js").catch(() => { /* the 3D view stays empty; AR links still work */ });
+let viewerFailed = false; // without <model-viewer> the 3D view stays empty; AR links still work
+import("/static/vendor/model-viewer.min.js").catch(() => {
+  viewerFailed = true;
+  busy.glb = false;
+  if (state.step === 3) prepareAr();
+});
 if (isAndroid) {
   const v = $("#viewer");
   v.setAttribute("ar", "");
@@ -47,7 +51,6 @@ function go(step) {
 $("#back").addEventListener("click", () => (state.step === 1 ? location.assign("/") : go(state.step - 1)));
 
 const fmtFt = (ft) => `${Math.round(ft)}′`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // ---------- step 1: yard size ----------
 
@@ -157,11 +160,6 @@ function renderPreview() {
   const fence = state.fence;
   if (!fence.finishes.some((f) => f.id === state.finish)) state.finish = fence.finishes[0].id;
   $$("#layouts button").forEach((b) => b.classList.toggle("selected", b.dataset.layout === state.layout));
-  const type = TYPES.find((t) => t.id === state.type).name;
-  const where = state.layout === "section"
-    ? `one ${SECTION_FT} ft section`
-    : `${fmtFt(state.size.w)} × ${fmtFt(state.size.d)} yard, ${Math.round(fence.length_ft)} ft`;
-  $("#summary").textContent = `${type} · ${fmtFt(state.height)} tall · ${where} · ${plural(fence.panels, "panel")}, ${plural(fence.posts, "post")}`;
 
   const chips = $("#finishes");
   chips.innerHTML = "";
@@ -176,23 +174,66 @@ function renderPreview() {
     chips.appendChild(b);
   });
   showModel();
+  prepareAr();
+}
 
-  const note = $("#ar-note");
-  if (quickLook) note.textContent = "In AR, switch the finish from the menu at the top of the screen.";
-  else if (isAndroid) note.textContent = location.protocol === "https:" ? "AR shows the finish chosen here." : "AR on Android needs this page opened over HTTPS.";
-  else note.textContent = "AR opens on a phone: scan the code above.";
-  $("#ar-button").disabled = !(quickLook || isAndroid);
+// The server builds each model file the first time it is asked for, which takes a few seconds. Until the files the
+// view and AR need are ready, the 3D view shows a spinner and AR Preview can't be tapped.
+const busy = { fence: false, glb: false, ar: false };
+const isBusy = () => busy.fence || busy.glb || busy.ar;
+function updateBusy() {
+  $("#viewer-busy").hidden = !isBusy();
+  $("#ar-button").disabled = isBusy() || !(quickLook || isAndroid);
+}
+function showError(message) {
+  $("#preview-error").textContent = message;
+  $("#preview-error").hidden = !message;
 }
 
 function showModel() {
   const viewer = $("#viewer");
   const src = new URL(currentFinish().glb_url, location.href).href;
   if (viewer.getAttribute("src") === src) return;
-  $("#viewer-busy").hidden = false;
+  busy.glb = !viewerFailed;
+  updateBusy();
   viewer.setAttribute("src", src);
 }
-$("#viewer").addEventListener("load", () => ($("#viewer-busy").hidden = true));
-$("#viewer").addEventListener("error", () => ($("#viewer-busy").hidden = true));
+$("#viewer").addEventListener("load", (e) => {
+  if (e.detail?.url && e.detail.url !== $("#viewer").getAttribute("src")) return; // an earlier finish's model
+  busy.glb = false;
+  updateBusy();
+});
+$("#viewer").addEventListener("error", () => {
+  busy.glb = false;
+  updateBusy();
+  showError("Could not load the fence. Try again.");
+});
+
+// The file AR opens beyond what the 3D view loads: the USDZ on iPhone, and the GLB for Scene Viewer when the 3D
+// view couldn't load it. Asking for it (HEAD) has the server build it now, not after AR Preview is tapped.
+const builds = new Map(); // url -> Promise<boolean>
+function build(url) {
+  if (!builds.has(url)) {
+    const done = fetch(url, { method: "HEAD" }).then((r) => r.ok, () => false);
+    builds.set(url, done);
+    done.then((ok) => ok || builds.delete(url)); // a failed build is tried again next time
+  }
+  return builds.get(url);
+}
+let arRequest = 0;
+async function prepareAr() {
+  const request = ++arRequest;
+  const finish = currentFinish();
+  const urls = [quickLook && finish.usdz_url, isAndroid && viewerFailed && finish.glb_url].filter(Boolean);
+  showError("");
+  busy.ar = urls.length > 0;
+  updateBusy();
+  const ok = (await Promise.all(urls.map(build))).every(Boolean);
+  if (request !== arRequest) return; // the finish or layout changed meanwhile
+  busy.ar = false;
+  updateBusy();
+  if (!ok) showError("Could not build the fence for AR. Try again.");
+}
 
 $$("#layouts button").forEach((b) =>
   b.addEventListener("click", async () => {
@@ -200,14 +241,18 @@ $$("#layouts button").forEach((b) =>
     const previous = state.layout;
     state.layout = b.dataset.layout;
     $$("#layouts button").forEach((x) => x.classList.toggle("selected", x === b));
-    $("#viewer-busy").hidden = false;
+    busy.fence = true;
+    updateBusy();
+    let error = "";
     try {
       state.fence = await loadFence(state.layout);
     } catch (err) {
       state.layout = previous;
-      $("#ar-note").textContent = `Could not build the fence. ${err.message}`;
+      error = `Could not build the fence. ${err.message}`;
     }
+    busy.fence = false;
     renderPreview();
+    if (error) showError(error);
   }),
 );
 
@@ -220,6 +265,7 @@ function sceneViewerUrl(glbUrl) {
 }
 
 $("#ar-button").addEventListener("click", () => {
+  if (isBusy()) return;
   const finish = currentFinish();
   if (quickLook) {
     ArcsiteQuickLook.open(finish.usdz_url);

@@ -284,14 +284,18 @@ h1 { font-size: 28px; line-height: 1.15; margin: 16px 0 16px; letter-spacing: -0
 .yard-icon .y-posts { fill: #6b4423; }
 .type-img { display: block; width: 100%; max-width: 150px; aspect-ratio: 1; object-fit: contain; margin: 0 auto 4px; }
 .field-group.spaced { margin-top: 20px; }
-.fence-summary { margin: 12px 2px 0; color: var(--muted); font-size: 14px; }
 .fence-3d {
-  position: relative; height: 320px; margin-top: 10px; border-radius: var(--radius); overflow: hidden;
+  position: relative; height: 320px; margin-top: 12px; border-radius: var(--radius); overflow: hidden;
   background: linear-gradient(#cfd9e4, #e3e7e1 58%, #c4cfb8); box-shadow: var(--shadow); /* sky to lawn, so white vinyl shows */
 }
 @media (prefers-color-scheme: dark) { .fence-3d { background: linear-gradient(#1b2129, #23272b 60%, #1d241b); } }
 .fence-3d model-viewer { width: 100%; height: 100%; --poster-color: transparent; }
-.viewer-busy { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.viewer-busy {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  background: rgba(0, 0, 0, .35); color: #fff; font-weight: 600; font-size: 14px;
+  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+}
+.viewer-busy[hidden] { display: none; }
 .finish-label { margin: 16px 2px 0; }
 .chips.finishes { margin-top: 6px; }
 .chip.finish { display: flex; align-items: center; gap: 8px; text-align: left; }
