@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<title>Fence AR Preview</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <button class="back" id="back" aria-label="Back">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <div class="title">Fence AR Preview</div>
+  <ol class="progress" id="progress" aria-label="Progress">
+    <li></li><li></li><li></li>
+  </ol>
+</header>
+
+<main>
+  <div class="notice" id="no-ar" hidden>
+    <div>
+      <strong>Open on your phone to view in AR.</strong>
+      <p>Scan this code with your phone camera:</p>
+      <p class="share-url" id="share-url"></p>
+    </div>
+    <img id="share-qr" alt="QR code for this page" width="132" height="132">
+  </div>
+
+  <!-- Step 1: the yard the fence goes around -->
+  <section class="step" data-step="1">
+    <h1>Choose your yard size</h1>
+    <div class="cards grid2" id="sizes"></div>
+  </section>
+
+  <!-- Step 2: fence type and height -->
+  <section class="step" data-step="2" hidden>
+    <h1>Choose a fence</h1>
+    <div class="cards grid2" id="types"></div>
+    <div class="field-group spaced">
+      <div class="field-label">Fence height</div>
+      <div class="segmented" id="heights"></div>
+    </div>
+    <button class="primary" id="to-preview">Continue</button>
+    <p class="error" id="gen-error" hidden></p>
+  </section>
+
+  <!-- Step 3: preview, finishes and AR -->
+  <section class="step" data-step="3" hidden>
+    <h1>Preview</h1>
+    <div class="segmented" id="layouts">
+      <button data-layout="section">One section</button>
+      <button data-layout="full">Whole fence</button>
+    </div>
+    <p class="fence-summary" id="summary"></p>
+    <div class="fence-3d" id="fence-3d">
+      <model-viewer id="viewer" alt="Fence" camera-controls loading="eager" shadow-intensity="1" exposure="0.95"
+                    camera-orbit="-30deg 62deg 80%"
+                    environment-image="neutral" interaction-prompt="none"></model-viewer>
+      <div class="viewer-busy" id="viewer-busy"><span class="spinner small"></span></div>
+    </div>
+    <div class="field-label finish-label">Finish</div>
+    <div class="chips finishes" id="finishes"></div>
+    <button class="primary ar-button" id="ar-button">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      AR Preview
+    </button>
+    <p class="ar-note" id="ar-note"></p>
+  </section>
+</main>
+
+<script src="/shared/quicklook/quicklook.js"></script>
+<script src="/static/fence.js"></script>
+</body>
+</html>

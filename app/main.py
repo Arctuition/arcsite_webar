@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import deck_render, photo
+from . import deck_render, fence_api, photo
 from .deck import FT, build_deck, make_layout, canvas_deck
 from .gemini import GeminiError
 from .gltf import write_glb
@@ -55,6 +55,7 @@ app = FastAPI(title="Deck Web AR PoC")
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
                    allow_methods=["POST", "OPTIONS"], allow_headers=["Content-Type"])
 app.include_router(deck_render.router)
+app.include_router(fence_api.router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -70,7 +71,7 @@ async def deck_bad_request(request: Request, exc: RequestValidationError):
 async def revalidate_ui(request: Request, call_next):
     """Make browsers revalidate the page and its assets so UI changes show up on phones right away."""
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith(("/static/", "/shared/")):
+    if request.url.path in PAGES or request.url.path.startswith(("/static/", "/shared/")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -323,14 +324,33 @@ def qr(url: str):
     return Response(buf.getvalue(), media_type="image/svg+xml")
 
 
-@app.get("/")
-def index():
+# The entry page leads to the Deck and Fence modules, each a page of its own
+PAGES = {"/": "home.html", "/deck": "index.html", "/fence": "fence.html"}
+
+
+def _page(name: str) -> Response:
     # Version asset URLs by modification time so phones never run a stale script
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    for url, path in (("/static/app.js", STATIC_DIR / "app.js"), ("/static/style.css", STATIC_DIR / "style.css"),
-                      ("/shared/quicklook/quicklook.js", SHARED_DIR / "quicklook" / "quicklook.js")):
-        html = html.replace(url, f"{url}?v={int(path.stat().st_mtime)}")
+    html = (STATIC_DIR / name).read_text(encoding="utf-8")
+    for url in set(re.findall(r'(?:src|href)="(/(?:static|shared)/[^"?]+\.(?:js|css))"', html)):
+        path = ROOT / url.lstrip("/")
+        if path.exists():
+            html = html.replace(f'"{url}"', f'"{url}?v={int(path.stat().st_mtime)}"')
     return Response(html, media_type="text/html")
+
+
+@app.get("/")
+def home():
+    return _page(PAGES["/"])
+
+
+@app.get("/deck")
+def deck_page():
+    return _page(PAGES["/deck"])
+
+
+@app.get("/fence")
+def fence_page():
+    return _page(PAGES["/fence"])
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

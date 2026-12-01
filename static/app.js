@@ -300,7 +300,6 @@ function go(step) {
   state.step = step;
   $$(".step").forEach((s) => (s.hidden = Number(s.dataset.step) !== step));
   $$("#progress li").forEach((li, i) => li.classList.toggle("on", i < step));
-  $("#back").hidden = step === 1;
   if (step !== 5) cancelPhotoRequests(); // leaving the photo screen cancels pending edits
   // Back on the photo screen with another deck: the camera answer places the deck, so it is asked for anew
   if (step === 5 && photo.source && photo.view && photo.view.modelId !== state.model.id) generate(photo.style, { fresh: true });
@@ -308,7 +307,8 @@ function go(step) {
   window.scrollTo({ top: 0 });
 }
 
-$("#back").addEventListener("click", () => go(Math.max(1, state.step - 1)));
+// From the first step, back leads to the entry page (Deck or Fence)
+$("#back").addEventListener("click", () => (state.step === 1 ? location.assign("/") : go(state.step - 1)));
 
 // ---------- step 1: shape ----------
 
@@ -1017,7 +1017,7 @@ $("#photo-save").addEventListener("click", async () => {
 async function setupShare() {
   if (arSupported || isAndroid) return;
   try {
-    const { url } = await (await fetch("/api/share")).json();
+    const url = new URL(location.pathname, (await (await fetch("/api/share")).json()).url).href;
     $("#share-url").textContent = url;
     $("#share-qr").src = `/api/qr.svg?url=${encodeURIComponent(url)}`;
     $("#no-ar").hidden = false;

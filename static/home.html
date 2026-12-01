@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<title>ArcSite AR Preview</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="title">ArcSite AR Preview</div>
+</header>
+
+<main>
+  <div class="notice" id="no-ar" hidden>
+    <div>
+      <strong>Open on your phone to view in AR.</strong>
+      <p>Scan this code with your phone camera:</p>
+      <p class="share-url" id="share-url"></p>
+    </div>
+    <img id="share-qr" alt="QR code for this page" width="132" height="132">
+  </div>
+
+  <h1>What are you planning?</h1>
+  <div class="modules">
+    <a class="card module" href="/deck">
+      <svg class="module-art" viewBox="0 0 160 110" aria-hidden="true">
+        <rect class="m-house" x="10" y="8" width="140" height="26" rx="3"/>
+        <path class="m-deck" d="M22 34h116v48H22z"/>
+        <path class="m-boards" d="M22 44h116M22 54h116M22 64h116M22 74h116"/>
+        <path class="m-stairs" d="M66 82h28v18H66z M66 88h28 M66 94h28"/>
+      </svg>
+      <span class="module-text">
+        <span class="card-title">Deck</span>
+        <span class="module-sub">Design a deck, see it in AR and in a photo of your home</span>
+      </span>
+    </a>
+    <a class="card module" href="/fence">
+      <img class="module-art" src="/static/fence/wood.png" alt="">
+      <span class="module-text">
+        <span class="card-title">Fence</span>
+        <span class="module-sub">Pick a yard size and a fence, then walk around it in AR</span>
+      </span>
+    </a>
+  </div>
+</main>
+
+<script src="/shared/quicklook/quicklook.js"></script>
+<script>
+  // On a computer: a QR code to open this page on a phone
+  (async () => {
+    if (ArcsiteQuickLook.isSupported() || /Android/i.test(navigator.userAgent)) return;
+    try {
+      const url = new URL(location.pathname, (await (await fetch("/api/share")).json()).url).href;
+      document.getElementById("share-url").textContent = url;
+      document.getElementById("share-qr").src = `/api/qr.svg?url=${encodeURIComponent(url)}`;
+      document.getElementById("no-ar").hidden = false;
+    } catch { /* a convenience only */ }
+  })();
+</script>
+</body>
+</html>
