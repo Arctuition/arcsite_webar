@@ -290,12 +290,13 @@ def _detect(photo: bytes) -> dict:
 
 def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
     """Steps 1-3 of the p2 flow: {verdict, clean (None without a deck), src, marks, cam, placement, engine}, raising
-    HTTPException when no source gives a camera that can hold the deck. Each source (the photo, and the photo without
-    its old deck) is marked MARK_READINGS times at once, and the camera the readings agree on most is taken."""
+    HTTPException when no source gives a camera that can hold the deck (422), or when the model answered none of the
+    readings (502). Each source (the photo, and the photo without its old deck) is marked MARK_READINGS times at once,
+    and the camera the readings agree on most is taken."""
     def solve(jpeg: bytes):
         marks = camera.mark_wall(jpeg)
-        if not isinstance(marks, dict):
-            raise ValueError("the wall analysis answer is not a JSON object")
+        if not isinstance(marks, dict):  # no answer to read, like a call that failed
+            raise gemini.GeminiError("the wall analysis answer is not a JSON object")
         return (marks, *_solve(marks, jpeg, size, deck))
 
     def read(jpeg: bytes) -> list:
@@ -340,7 +341,7 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
     if original is None:
         original = outcomes(futures["original"])
     seen = [r[0].get("existing_deck") for r, _ in original if r is not None]
-    readings, errors, unfit = [], [], []
+    readings, errors, unfit, unanswered = [], [], [], []
     done = {"original": original}
     for attempt in range(WALL_TRIES):  # the marks differ from call to call; with none usable, all are asked again
         for src, futs in futures.items():
@@ -349,13 +350,21 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
                     readings.append((src, reading))
                 elif isinstance(err, PhotoDoesNotFit):
                     unfit.append(str(err))
+                elif isinstance(err, gemini.GeminiError):  # the model gave no answer: nothing is known of the photo
+                    unanswered.append(f"{src}: {err}")
                 else:
                     errors.append(f"{src}: {err}")
         if readings or attempt + 1 == WALL_TRIES:
             break
-        log.warning("deck wall p2: try %d of %d gave no camera: %s", attempt + 1, WALL_TRIES, errors + unfit)
+        log.warning("deck wall p2: try %d of %d gave no camera: %s", attempt + 1, WALL_TRIES,
+                    errors + unfit + unanswered)
         futures, done = {src: read(jpeg) for src, jpeg in sources.items()}, {}
     if not readings:
+        if not (errors or unfit):
+            # Not one reading was answered (the model out of reach, timed out, rate limited): the model's failure,
+            # worth another try, and no word on the photo or the deck. Answered 422 like a deck that does not fit,
+            # it told the user of a deck with no edge on a house wall to change the photo or draw the wall (12-07).
+            raise HTTPException(502, "wall analysis: " + ("; ".join(unanswered[-2:]) or "no answer"))
         raise HTTPException(422, unfit[-1] if unfit else "; ".join(errors[-2:]))
     centre = [sum(p[i] for p in deck["outline"]) / len(deck["outline"]) for i in range(2)]
     best = camera.agreed_reading([{"cam": r[1], "engine": r[3]} for _, r in readings], centre)
@@ -374,7 +383,7 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
                           "main_edge": r[2].get("main_edge"), "how": r[2].get("how"),
                           "fit_cost": round(float(r[1]["fit_cost"]), 5), "chosen": i == best}
                          for i, (s, r) in enumerate(readings)],
-            "failed_readings": errors + unfit,
+            "failed_readings": errors + unfit + unanswered,
             "lights": [r[0].get("light") for _, r in readings if isinstance(r[0].get("light"), dict)]}
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import os
@@ -40,14 +41,21 @@ def _open(request: urllib.request.Request) -> dict:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as err:
-        body = err.read().decode(errors="replace")
+        try:
+            body = err.read().decode(errors="replace")
+        except (OSError, http.client.HTTPException):  # the connection dropped before the error's text came
+            body = ""
         try:
             message = json.loads(body)["error"]["message"]
         except Exception:
             message = body[:300]
         raise ProviderError(f"HTTP {err.code}: {message}") from err
-    except (urllib.error.URLError, TimeoutError) as err:
+    except (OSError, http.client.HTTPException) as err:
+        # URLError and TimeoutError, and a connection the other side drops mid-call, which urllib hands on as it is
+        # (ConnectionResetError, RemoteDisconnected, IncompleteRead): left uncaught, it ended the request in a bare 500
         raise ProviderError(f"network: {err}") from err
+    except ValueError as err:  # a reply that is not JSON: cut off before its end, or another server's page
+        raise ProviderError("network: the reply was not JSON") from err
 
 
 def gemini(model: str, parts: list[Part], photo_size: tuple[int, int]) -> tuple[bytes, str | None]:

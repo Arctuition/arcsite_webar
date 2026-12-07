@@ -9,6 +9,7 @@ Configure with environment variables (or a `.env` file in the project root):
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import urllib.error
@@ -77,8 +78,12 @@ def _post(model: str, body: dict, timeout: float) -> dict:
         except Exception:
             message = f"Request failed (HTTP {err.code})."
         raise GeminiError(message) from err
-    except (urllib.error.URLError, TimeoutError) as err:
+    except (OSError, http.client.HTTPException) as err:
+        # URLError and TimeoutError, and a connection the other side drops mid-call, which urllib hands on as it is
+        # (ConnectionResetError, RemoteDisconnected, IncompleteRead): left uncaught, it ended the request in a bare 500
         raise GeminiError(f"Couldn't reach Gemini: {err}") from err
+    except ValueError as err:  # a reply that is not JSON: cut off before its end, or another server's page
+        raise GeminiError("Gemini's reply was not JSON.") from err
 
 
 def _encode(parts: list[Part]) -> list[dict]:
