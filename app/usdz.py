@@ -25,6 +25,10 @@ MATERIALS = {
     "baluster": ((0.93, 0.92, 0.89), 0.6),
     "riser": ((0.93, 0.92, 0.89), 0.6),
     "concrete": ((0.62, 0.62, 0.60), 0.95),
+    # The hot tub (deck._build_hot_tub): the same in every deck style
+    "tub_cabinet": ((0.30, 0.26, 0.23), 0.8),
+    "tub_shell": ((0.92, 0.92, 0.90), 0.35),
+    "tub_water": ((0.42, 0.70, 0.78), 0.15),
 }
 
 def _srgb_to_linear(c: float) -> float:

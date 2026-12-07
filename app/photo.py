@@ -522,13 +522,17 @@ def _load_request(generated: Path, model_id: str) -> dict:
     return json.loads(meta_path.read_text())["request"]
 
 
+def _layout(request: dict) -> Layout:
+    return make_layout(request["shape"], request["dims"], request.get("freestanding", False))
+
+
 def prompt_info(generated: Path, model_id: str) -> dict:
     """Default templates plus what {deck} and {style} expand to, for the prompt editor."""
     request = _load_request(generated, model_id)
     return {
         "design": DESIGN_TEMPLATE,
         "restyle": RESTYLE_TEMPLATE,
-        "deck": deck_description(request, make_layout(request["shape"], request["dims"])),
+        "deck": deck_description(request, _layout(request)),
         "styles": {key: phrase for key, (_, phrase) in STYLES.items()},
     }
 
@@ -539,7 +543,7 @@ def ensure_references(generated: Path, model_id: str) -> dict[str, bytes]:
     if all(p.exists() for p in paths.values()):
         return {view: p.read_bytes() for view, p in paths.items()}
     request = _load_request(generated, model_id)
-    layout = make_layout(request["shape"], request["dims"])
+    layout = _layout(request)
     images = render.reference_images(generated / f"{model_id}.usdz", layout, request["height_ft"] * FT, REFERENCE_VIEWS)
     for view, data in images.items():
         _write_atomic(paths[view], data)
@@ -552,7 +556,7 @@ def matched_reference(generated: Path, model_id: str, azimuth: int, elevation: i
     if path.exists():
         return path.read_bytes()
     request = _load_request(generated, model_id)
-    layout = make_layout(request["shape"], request["dims"])
+    layout = _layout(request)
     view = (azimuth, elevation)
     data = render.reference_images(generated / f"{model_id}.usdz", layout, request["height_ft"] * FT, [view])[view]
     _write_atomic(path, data)
@@ -670,8 +674,11 @@ def design(
     Raises FileNotFoundError, PhotoError or gemini.GeminiError (if every generation failed)."""
     _check(style, template)
     request = _load_request(generated, model_id)
+    if request.get("freestanding") or request.get("hot_tub"):
+        # This flow puts a bare deck against a wall; these are drawn by /api/deck/analyze and /api/deck/render
+        raise PhotoError("This deck is freestanding or has a hot tub: use Show in Photo.")
     kind = KIND_FOR_SHAPE[request["shape"]]
-    layout = make_layout(request["shape"], request["dims"])
+    layout = _layout(request)
     jpeg, (w, h) = prepare_photo(photo)
     if placement is None:
         placement = default_placement(kind, analyze_photo(jpeg, kind), request, layout)

@@ -3,7 +3,8 @@
 A deck is a footprint polygon (plan coordinates x, z in meters; z grows away
 from the house) whose edges are either house walls or open edges labeled A, B,
 C... Open edges get a railing; one open edge can carry stairs. Edges may be
-axis-aligned or at 45 degrees.
+axis-aligned or at 45 degrees. A freestanding deck has no house: the edges that
+would stand against it are open too. A hot tub can stand in one of its corners.
 
 All parts are solids made of planar faces. Members that meet are mitered or
 butted so no two faces are coplanar and overlapping; coplanar overlaps
@@ -59,6 +60,16 @@ STAIR_RISER_T = 0.75 * IN
 STRINGER_T = 1.5 * IN  # 2x12, closed stringer on each side
 STRINGER_ABOVE_NOSING = 2 * IN
 STRINGER_DEPTH = 12 * IN  # measured vertically
+
+HOT_TUB_SIDES = (5 * FT, 4.5 * FT, 4 * FT)  # a small square tub: the largest that fits a corner is taken
+HOT_TUB_H = 32 * IN
+HOT_TUB_RIM_W = 7 * IN  # the shell's rim around the water
+HOT_TUB_RIM_T = 4 * IN
+HOT_TUB_OVERHANG = 1 * IN  # the rim past the cabinet
+HOT_TUB_WATER_DROP = 2.5 * IN  # the water below the rim's top
+HOT_TUB_FROM_RAIL = RAIL_INSET + TOP_RAIL_W / 2 + 4 * IN  # from an open edge: clear of the railing's inside face
+HOT_TUB_FROM_WALL = 4 * IN  # from a house edge
+HOT_TUB_FROM_STAIRS = 3 * FT  # the landing kept free inside the stair opening
 
 DECKING_MATERIALS = ("decking_a", "decking_b", "decking_c")
 
@@ -125,8 +136,10 @@ class Layout:
         raise ValueError(f"no edge labeled {label}")
 
 
-def make_layout(shape: str, dims: dict[str, int]) -> Layout:
-    """Footprint for a shape and its dimensions (feet). Raises ValueError if out of range."""
+def make_layout(shape: str, dims: dict[str, int], freestanding: bool = False) -> Layout:
+    """Footprint for a shape and its dimensions (feet). Raises ValueError if out of range.
+    freestanding: no house. The edges that would stand against it are open like the rest, so they are railed; they
+    keep no label, so they take no stairs."""
     if shape not in SHAPE_DIMS:
         raise ValueError(f"unknown shape {shape}")
     spec = SHAPE_DIMS[shape]
@@ -174,6 +187,8 @@ def make_layout(shape: str, dims: dict[str, int]) -> Layout:
             raise ValueError(f"total width must be at most {MAX_WIDTH_FT} ft")
         pts = [(0, 0), (0, side), (c, side + c), (w - c, side + c), (w, side), (w, 0)]
         edges = [Edge("open", "A"), Edge("open", "B"), Edge("open", "C"), Edge("open", "D"), Edge("open", "E"), H]
+    if freestanding:
+        edges = [Edge("open") if e.kind == "house" else e for e in edges]
     return Layout([(x * FT, z * FT) for x, z in pts], edges)
 
 
@@ -312,7 +327,8 @@ def layout_center(layout: Layout) -> Vec2:
     return (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
 
 
-def build_deck(layout: Layout, height: float, stair_edge: int | None) -> DeckModel:
+def build_deck(layout: Layout, height: float, stair_edge: int | None, hot_tub: bool = False) -> DeckModel:
+    """hot_tub: a small tub in a corner of the deck (hot_tub_place); ValueError when no corner has room."""
     model = DeckModel()
     top = height
     joist_top = top - DECK_BOARD_T
@@ -323,6 +339,11 @@ def build_deck(layout: Layout, height: float, stair_edge: int | None) -> DeckMod
     _build_railing(model, layout, stair_edge, top)
     if stair_edge is not None:
         _build_stairs(model, layout, stair_edge, top)
+    if hot_tub:
+        place = hot_tub_place(layout, stair_edge)
+        if place is None:
+            raise ValueError("no corner of this deck has room for a hot tub")
+        _build_hot_tub(model, place, top)
 
     # Center the deck footprint on the origin
     cx, cz = layout_center(layout)
@@ -613,16 +634,102 @@ def _build_stairs_local(model, top):
             model.box(x - bh, y0, z - bh, x + bh, y1, z + bh, "baluster")
 
 
+# ---------- hot tub ----------
+
+
+def _crosses_box(a: Vec2, b: Vec2, x0: float, z0: float, x1: float, z1: float) -> bool:
+    """Whether the segment a-b passes through the inside of the box (touching its side is not passing through)."""
+    t0, t1 = 0.0, 1.0
+    for d, lo, hi, s in ((b[0] - a[0], x0, x1, a[0]), (b[1] - a[1], z0, z1, a[1])):
+        if abs(d) < 1e-12:
+            if not lo < s < hi:
+                return False
+            continue
+        ta, tb = (lo - s) / d, (hi - s) / d
+        t0, t1 = max(t0, min(ta, tb)), min(t1, max(ta, tb))
+    return t0 < t1
+
+
+def hot_tub_place(layout: Layout, stair_edge: int | None) -> tuple[float, float, float] | None:
+    """Where the hot tub stands: (center x, center z, side) in plan meters, or None when no corner has room for one.
+    A square tub in a square outside corner of the deck, HOT_TUB_FROM_RAIL from every open edge and HOT_TUB_FROM_WALL
+    from every house edge, off the landing inside the stair opening. Of the corners with room, the one farthest from
+    the stairs, then the one nearest the house's side of the plan (z = 0), then the rightmost; the largest of
+    HOT_TUB_SIDES that fits one."""
+    pts = layout.points
+    n = len(pts)
+    normals = _inward_normals(pts)
+    clear = [HOT_TUB_FROM_RAIL if e.kind == "open" else HOT_TUB_FROM_WALL for e in layout.edges]
+    stairs = landing = None
+    if stair_edge is not None:
+        a, b = pts[stair_edge], pts[(stair_edge + 1) % n]
+        stairs = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        length = math.dist(a, b)
+        half = [(b[k] - a[k]) / length * STAIR_WIDTH / 2 for k in (0, 1)]
+        deep = [normals[stair_edge][k] * HOT_TUB_FROM_STAIRS for k in (0, 1)]
+        ends = [(stairs[0] - half[0], stairs[1] - half[1]), (stairs[0] + half[0] + deep[0], stairs[1] + half[1] + deep[1])]
+        landing = (min(p[0] for p in ends), min(p[1] for p in ends), max(p[0] for p in ends), max(p[1] for p in ends))
+
+    def fits(cx: float, cz: float, h: float) -> bool:
+        if not any(x0 < cx < x1 for x0, _, x1, _ in _intervals(pts, cz)):
+            return False  # a corner too tight for the tub: its place is not on the deck at all
+        if landing and cx - h < landing[2] and cx + h > landing[0] and cz - h < landing[3] and cz + h > landing[1]:
+            return False
+        for i in range(n):  # no edge comes nearer than its clearance (the corner's own two just touch it)
+            r = h + clear[i] - 1e-6
+            if _crosses_box(pts[i], pts[(i + 1) % n], cx - r, cz - r, cx + r, cz + r):
+                return False
+        return True
+
+    for side in HOT_TUB_SIDES:
+        h = side / 2
+        found = []
+        for i in range(n):
+            a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
+            turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+            if turn * _area(pts) <= 0 or layout.is_diagonal(i - 1) or layout.is_diagonal(i):
+                continue  # a reflex corner, or one an angled edge runs into
+            cx = b[0] + normals[i - 1][0] * (clear[i - 1] + h) + normals[i][0] * (clear[i] + h)
+            cz = b[1] + normals[i - 1][1] * (clear[i - 1] + h) + normals[i][1] * (clear[i] + h)
+            if fits(cx, cz, h):
+                found.append((cx, cz, side))
+        if found:
+            return max(found, key=lambda t: (round(math.dist(t[:2], stairs), 6) if stairs else 0.0, -round(t[1], 6), round(t[0], 6)))
+    return None
+
+
+def _build_hot_tub(model, place, top):
+    """A square hot tub standing on the decking: the cabinet, the shell's rim around its top, and the water."""
+    cx, cz, side = place
+    h = side / 2
+    rim_top = top + HOT_TUB_H
+    rim_bottom = rim_top - HOT_TUB_RIM_T
+
+    def square(r):
+        return [(cx - r, cz - r), (cx + r, cz - r), (cx + r, cz + r), (cx - r, cz + r)]
+
+    # The cabinet stands a little inside the rim and ends inside it, and the water reaches under the rim, so no two
+    # faces share a plane
+    model.add(extrude(square(h - HOT_TUB_OVERHANG), top, rim_bottom + EMBED), "tub_cabinet")
+    outer, inner = square(h), square(h - HOT_TUB_RIM_W)
+    for i in range(4):  # the rim, mitered at its corners
+        j = (i + 1) % 4
+        model.add(extrude([outer[i], outer[j], inner[j], inner[i]], rim_bottom, rim_top), "tub_shell")
+    model.add(extrude(square(h - HOT_TUB_RIM_W / 2), rim_bottom - EMBED, rim_top - HOT_TUB_WATER_DROP), "tub_water")
+
+
 # ---------- the deck as the canvas exports it ----------
 
 
-def canvas_deck(layout: Layout, height_ft: float, stair_edge: int | None) -> dict:
+def canvas_deck(layout: Layout, height_ft: float, stair_edge: int | None, hot_tub: bool = False) -> dict:
     """This deck in the canvas's export format (tuning/deck.json), for the photo rendering's /api/deck/analyze:
     feet, plan x to the right and y toward the house, in the built model's own frame (the footprint centred on the
     origin, as build_deck shifts it), so the camera the server sends back draws the GLB as it is: GLB (x, y, z) in
     meters = (x, height, -y) * FT. The house edges are `house`; a deck wrapping the house (two or more of them) also
     has each one as a wall run, which places it by the corner it goes round; a deck on one wall has none, and is
-    centred on the photo's wall. Stairs are centred on their edge, as build_deck builds them."""
+    centred on the photo's wall; a freestanding deck has no house edge, and the rendering looks at the photo to hang
+    it on the house or stand it on open ground. Stairs are centred on their edge, and the hot tub stands where
+    build_deck builds it."""
     cx, cz = layout_center(layout)
     to_ft = lambda p: [round((p[0] - cx) / FT, 3), round(-(p[1] - cz) / FT, 3)]
     pts = layout.points
@@ -644,4 +751,8 @@ def canvas_deck(layout: Layout, height_ft: float, stair_edge: int | None) -> dic
         width_ft = STAIR_WIDTH / FT
         deck["stairs"].append({"edge": stair_edge, "from": round((length_ft - width_ft) / 2, 3), "width": width_ft,
                                "risers": stair_risers(height_ft * FT)})
+    if hot_tub and (place := hot_tub_place(layout, stair_edge)):
+        side_ft = round(place[2] / FT, 3)
+        deck["furniture"].append({"kind": "hot_tub_square", "center": to_ft(place), "angle": 0.0, "width": side_ft,
+                                  "depth": side_ft, "height_in": round(HOT_TUB_H / IN, 2), "base_in": 0.0})
     return deck

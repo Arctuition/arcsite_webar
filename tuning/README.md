@@ -68,6 +68,12 @@
 
 webar 自己的页面（`static/app.js` 第 5 步 Show in Photo）也走这套：`/api/models` 多返回 `deck`（`app/deck.py` 的 `canvas_deck`，画布导出格式、与 GLB 同一原点；只有一面贴墙的形状不带墙段、在照片的墙上居中，L/U 形带墙段、按绕过的墙角对齐），页面用 three.js 按 `/api/deck/analyze` 的相机把 GLB 画成两张透明图（不画 concrete 立柱基础；带地面那张有阳光阴影），有 `detail` 时再按它画一张只有 deck 的特写（`detail_png`，画不出就不传），再 `/api/deck/render`。风格和画布一样是 5 种（Coastal Escape、Modern Minimalist、English Country Cottage、Scandinavian Hygge、Natural Rustic），按 `arcsite_flutter/appfw_assets/deck_styles/<id>.json` 给 GLB 的各部件上色（板材、踢面、护板 `fascia`、骨架、栏杆柱 `rail_post`、扶手 `rail`、栏杆条 `baluster`；油漆件用它的颜色，木纹件用贴图平均色），同一相机重画；Try Again 重新分析。旧的点墙放 deck 和提示词面板已从页面去掉（服务端旧接口还在）。
 
+页面第 2 步有两个选项（2026-12-07），都随 `/api/models` 发给服务端，不选时和以前一样：
+- **Where it stands：Against the house / Freestanding**（`freestanding`）。Freestanding 时没有房子：原来贴房的边也是开放边，四周都有栏杆（这些边没有标签，不放楼梯），导出的 `deck` 里 `house` 为空、不带墙段，于是走下面"没有贴房边的 deck"那三支。
+- **Hot tub：None / In a corner**（`hot_tub`）。服务端在 deck 的一个直角外角放一个方形小浴缸（`app/deck.py` 的 `hot_tub_place`）：边长 5 ft，放不下依次试 4.5、4 ft；离栏杆内侧 4 in、离房墙 4 in，让开楼梯口往里 3 ft；几个角都放得下时取离楼梯最远的，一样远取靠房子一侧的，再取靠右的；哪个角都放不下回 422（页面显示原因）。模型里是柜体 `tub_cabinet`、缸沿 `tub_shell`、水面 `tub_water` 三个部件（各风格同色，页面不改它们的颜色），高 32 in；导出的 `deck.furniture` 里是一件 `hot_tub_square`，和画布导出的家具同一格式。页面的平面图在 Review 一步画出浴缸的位置。
+
+旧的照片流程（`/api/models/{id}/photo`）只会把光 deck 贴到墙上，遇到这两种 deck 回 400。
+
 画布截图隐藏房子、地面和立柱基础（基础在地下，顶面与地面齐平切不掉，会被画成混凝土墩）。
 
 盲评（3 位评委，每组 6 张，满分 12/14）：只润色 deck 再贴回 8.8 vs 整张润色 7.1 vs 旧流程 6.0；加对齐和禁止加花后 9.2；去掉墩子后 18 张没有一张露出地下部分（之前 18 张全有），总分 10.0 → 11.3。还没解决：模型仍会在 deck 下加花（约一半），火盆常被换成沙发或花盆。
@@ -92,5 +98,7 @@ webar 自己的页面（`static/app.js` 第 5 步 Show in Photo）也走这套�
 3. **没有**（`edge` / `other` / `none`）：deck 独立放在空地上，不标墙，也不问图像模型照片里有没有旧 deck。相机：三次读数里至少两次标出了可用的围栏、且彼此接近（中间那次 30‰ 以内有另一次）就用围栏算（围栏当尺子：围栏每一端，视平线在围栏脚上方“相机高 ÷ 围栏高 × 围栏在画面里的高度”处），否则用默认相机（水平、5 ft、63°）。deck 正对相机，后边线朝远处，左右放在空地中间（限制在画面宽度的 35%–65%），远近让前沿占画面宽度的 60%；后边线离围栏脚至少 3 ft、不超出空地远端，前沿（含台阶）不出画面底边；放不下回 422（`NO_OPEN_GROUND`）。出图用 `prompts/p2e2g.txt`：p2e2 改了 3 处措辞，不提房子；“地下部分不画”那句原样保留。
 
 贴墙画的 deck 不受影响：不读场景，标墙提示词和 p2e2 都没动。这类请求的回答里，`wall` 多了调试用的 `mode`（attached / standalone）、`back_edge`、`house`、`houses`、`scene_seconds`，独立放时还有 `camera_from`、`placed`；记录目录里多一个 `scene.json`（三次读数原文和算出的相机参数）。这类记录里的 `deck.json` 是补上贴房边之后的 deck（多了 `house: [边号]` 和 `back_edge`）。
+
+2026-12-06 用真模型跑过（deck：16 × 12 ft、高 12 in、台阶在边 1，没有贴房边）：只做分析 6 张，4 张没有屋子的走独立放（1 张围栏相机、3 张默认相机），2 张有屋子的挂上墙，每张三次 `house` 读数都一致，没有重试；出图 3 张（独立放 2 张用 `p2e2g`，挂墙 1 张用 `p2e2`），都是第一次就过了管线自己的检查。挂不上（`CANNOT_ATTACH`）和空地放不下（`NO_OPEN_GROUND`）两条报错只离线验过。
 
 还没验证的：围栏办法准不准（见 arcsite_x 的 `output/deck-ai-nohouse-1206/`）；默认相机下 deck 相对院子的大小没有依据。照片是站在高处往下拍的、空地上有树或杂物的，落点会不对。

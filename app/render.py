@@ -62,7 +62,9 @@ def load_usdz(path: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def house_geometry(layout: Layout, deck_top: float) -> tuple[np.ndarray, np.ndarray]:
-    """The house as a plain gray block, in the model's centered frame."""
+    """The house as a plain gray block, in the model's centered frame; nothing for a freestanding deck."""
+    if not any(e.kind == "house" for e in layout.edges):
+        return np.empty((0, 3, 3)), np.empty((0, 3))
     cx, cz = layout_center(layout)
     house = [(x - cx, z - cz) for x, z in layout.house_footprint()]
     tris = [[f[0], f[i], f[i + 1]] for f in extrude(house, 0.0, deck_top + HOUSE_ABOVE_DECK) for i in range(1, len(f) - 1)]
