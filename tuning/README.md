@@ -81,3 +81,15 @@ webar 自己的页面（`static/app.js` 第 5 步 Show in Photo）也走这套�
 ```
 
 `engine/p2/<照片>.{deck,ground,bare}.png` 是引擎按 `out/p2/cameras.json` 选出的相机截的图（deck：隐藏房子、地面、基础；ground：隐藏房子、基础；bare：只留地面）。每次请求的记录在 `out/live/<时间>-p2/`（多一张 `polished.jpg`：贴回前模型的原图；有旧 deck 时 `clean.jpg` 是模型去 deck 的原图，`base.jpg` 是拼回原照片后的底图，`wall.json` 的 `detect.restored` 记着用了去 deck 图的比例）。
+
+## 没有贴房边的 deck（2026-12-06，p2 流程）
+
+画布发来的 deck 没有任何贴房边（`ledger` 和 `house` 都空：图纸里没画墙，或 deck 离墙超过 12 in）时，以前在调模型之前就回 400（`the deck has no edge against the house`）。现在分三支（`app/deck_render.py` 的 `_free_p2`，规则都在 `tuning/freestanding.py`）：
+
+1. 服务端先选一条“后边线”当作贴房边（`freestanding.back_edge`：台阶对面的那条外边；没有台阶取最长的外边），再把照片读一轮（`prompts/scene.txt`，文字模型，同时读 `SCENE_READINGS` = 3 次）：照片里是什么（`house`：main / edge / other / none）、空地在哪、有没有围栏、光从哪边来。
+2. **照片里有能贴 deck 的自家外墙**（多数读数答 `main`）：之后和贴墙画的 deck 完全一样（标墙、解相机、沿墙居中）。墙流程回 422（找不到墙脚线、deck 放不下）时，改回 `CANNOT_ATTACH` 那句给用户看的话。
+3. **没有**（`edge` / `other` / `none`）：deck 独立放在空地上，不标墙，也不问图像模型照片里有没有旧 deck。相机：三次读数里至少两次标出了可用的围栏、且彼此接近（中间那次 30‰ 以内有另一次）就用围栏算（围栏当尺子：围栏每一端，视平线在围栏脚上方“相机高 ÷ 围栏高 × 围栏在画面里的高度”处），否则用默认相机（水平、5 ft、63°）。deck 正对相机，后边线朝远处，左右放在空地中间（限制在画面宽度的 35%–65%），远近让前沿占画面宽度的 60%；后边线离围栏脚至少 3 ft、不超出空地远端，前沿（含台阶）不出画面底边；放不下回 422（`NO_OPEN_GROUND`）。出图用 `prompts/p2e2g.txt`：p2e2 改了 3 处措辞，不提房子；“地下部分不画”那句原样保留。
+
+贴墙画的 deck 不受影响：不读场景，标墙提示词和 p2e2 都没动。这类请求的回答里，`wall` 多了调试用的 `mode`（attached / standalone）、`back_edge`、`house`、`houses`、`scene_seconds`，独立放时还有 `camera_from`、`placed`；记录目录里多一个 `scene.json`（三次读数原文和算出的相机参数）。这类记录里的 `deck.json` 是补上贴房边之后的 deck（多了 `house: [边号]` 和 `back_edge`）。
+
+还没验证的：围栏办法准不准（见 arcsite_x 的 `output/deck-ai-nohouse-1206/`）；默认相机下 deck 相对院子的大小没有依据。照片是站在高处往下拍的、空地上有树或杂物的，落点会不对。

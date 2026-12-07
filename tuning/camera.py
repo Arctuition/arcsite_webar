@@ -620,6 +620,44 @@ def fit_problems(deck: dict, cam: dict, placement: dict) -> list[str]:
     return problems
 
 
+def ground_camera(size, spec: dict) -> dict:
+    """The camera for a deck standing on open ground in a photo with no house wall to measure: built from numbers (the
+    ground's vanishing line, the camera's height above the ground, the field of view) and not solved from a wall's
+    lines. What the rest of this module calls the wall's frame is here a line on the ground through `spot`: x along
+    it, y up, z toward the camera's side; the deck's back edge lies on it, the deck reaching toward the camera
+    (place(deck, cam, None) centres the deck on the spot). No model is asked anything.
+    spec (tuning/freestanding.ground_spec makes one): {"hfov_deg", "horizon": [left, right] (the ground's vanishing
+    line: its height at the picture's left and right edges, per mille of the picture's height), "camera_height_ft"
+    (above that ground), "spot": [x, y] (per mille of the width and the height: where the middle of the deck's back
+    edge stands on the ground), "yaw_deg" (0: that edge runs across the view; > 0: the camera looks toward its right
+    end), "wall_length_ft" (the line's length), "camera_from" (where the line and the height come from)}.
+    Raises ValueError when the spot is not on the ground (it is above the vanishing line)."""
+    w, h = size
+    hfov = float(spec.get("hfov_deg") or DEFAULT_HFOV)
+    focal = w / 2 / math.tan(math.radians(hfov / 2))
+    yl, yr = (float(v) * h / 1000 for v in spec["horizon"])
+    roll = -math.degrees(math.atan2(yr - yl, w))  # _rotation: the eye-level line runs at slope -tan(roll) ...
+    pitch = math.degrees(math.atan((h / 2 - (yl + yr) / 2) * math.cos(math.radians(roll)) / focal))  # ... f tan(pitch) / cos(roll) above the centre
+    yaw = float(spec.get("yaw_deg") or 0.0)
+    height = float(spec.get("camera_height_ft") or CAMERA_FT)
+    length = float(spec.get("wall_length_ft") or 40.0)
+    rot = _rotation(yaw, pitch, roll)
+    sx, sy = float(spec["spot"][0]) * w / 1000, float(spec["spot"][1]) * h / 1000
+    ray = rot.T @ np.array([sx - w / 2, sy - h / 2, focal])
+    if ray[1] >= -1e-6:
+        raise ValueError("the deck's spot is not on the ground: it is above the ground's vanishing line")
+    spot = ray * (-height / ray[1])  # from the camera to the spot on the ground
+    return {
+        "size": [w, h], "focal_px": focal, "hfov_deg": hfov, "vfov_deg": math.degrees(2 * math.atan(h / 2 / focal)),
+        "yaw_deg": yaw, "pitch_deg": pitch, "roll_deg": roll,
+        "scale_from": f"the camera's height, from {spec.get('camera_from') or 'the numbers given'}",
+        "measured_on": "ground",
+        "camera_height_ft": height, "eye": [float(length / 2 - spot[0]), height, float(-spot[2])],
+        "rotation": rot.tolist(), "wall_length_ft": length, "left_end": None, "right_end": None, "doors": [],
+        "fit_cost": 0.0, "spot_distance_ft": float(math.hypot(spot[0], spot[2])), "ground_spec": spec,
+    }
+
+
 def deck_points(deck: dict, placement: dict):
     """The deck's outline and stairs footprint in the wall frame, at floor height (for overlays)."""
     from .describe import Frame

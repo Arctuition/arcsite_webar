@@ -15,6 +15,15 @@ The p2 flow (DECK_FLOW, default; tuning/pipeline2.py), on the same two routes an
   /render   the deck render pasted on the clean photo with its shadow and the photo's colour; the model polishes only the
             deck (p2l2), its answer is moved back onto the composite's pixels and pasted on the clean photo around the
             deck and its shadow, the rest of the photo kept as it was.
+
+A deck drawn with no edge on a house wall (no ledger and no house edge), in the p2 flow (_free_p2; the rules are in
+tuning/freestanding.py):
+  /analyze  the photo is read first for what it is of (the scene prompt, SCENE_READINGS readings at once). A house wall
+            a deck can be built against: the deck's back edge (opposite its stairs) is taken as its house edge and the
+            wall flow above runs as for a deck drawn on a wall; a wall that cannot take it is refused with
+            CANNOT_ATTACH. No such wall: the deck stands on the open ground, square to the camera, the camera from the
+            readings' fence, else a level one 5 ft up; no wall is read and the image model is not asked.
+  /render   as above, with GROUND_PROMPT (p2e2 with no house named) for a deck standing on open ground.
 """
 
 from __future__ import annotations
@@ -41,7 +50,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from app import gemini
-from tuning import camera, check, inputs, pipeline2, providers
+from tuning import camera, check, freestanding, inputs, pipeline2, providers
 from tuning.describe import _edge_no, describe
 from tuning.run import FLOOR_SEEN_FT, HERE as TUNING_DIR, build_parts, prompt_text
 
@@ -69,6 +78,15 @@ FLOW = os.environ.get("DECK_FLOW", "p2")  # "p2", or "two-step": the flow before
 P2_PROMPT = "p2e2"  # the deck kept as the engine drew it, the photo graded and the deck lit as the answer retouched
 #                    them (beautify_back), the deck close up beside it when sent; p2e1: light and shadows only
 #                    (blend_back); p2l2: the model restyles the deck and that part is pasted back (paste_back)
+GROUND_PROMPT = "p2e2g"  # p2e2 for a deck standing on open ground: the same retouch, with no house named
+SCENE_READINGS = 3  # readings of what the photo is of, made at once, for a deck sent with no edge on a house wall
+SCENE_TRIES = 2  # all asked once more when no reading says
+ATTACH_WHEN = ("main",)  # the readings' "house" answers with which such a deck is put against the photo's house wall;
+#                          with the others ("edge", "other", "none") it stands on the open ground
+CANNOT_ATTACH = ("We couldn\u2019t fit this deck against the house in this photo. Try a photo that shows the whole "
+                 "wall, or draw the house wall in your design.")  # shown to the user as it is
+NO_OPEN_GROUND = ("We couldn\u2019t find enough open ground for this deck in this photo. Try a photo taken from "
+                  "farther back.")  # shown to the user as it is
 JOB_TTL_S = 30 * 60
 PROMPT_NAME = re.compile(r"[\w-]+")
 
@@ -93,6 +111,7 @@ class Job:
     composes: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     flow: str = "two-step"
+    ground: bool = False  # the deck stands on open ground: no wall was read (GROUND_PROMPT)
 
 
 def _sweep() -> None:
@@ -201,6 +220,13 @@ async def analyze(req: WallRequest) -> dict:
     _sweep()
     t0 = time.time()
     photo, size = await run_in_threadpool(_as_jpeg_photo, _decode("photo", req.photo))
+    free = FLOW == "p2" and _no_house_edge(req.deck)
+    if free:  # drawn with no edge on a house wall: one edge is taken as its back, and from here on as its house edge
+        try:
+            edge = freestanding.back_edge(req.deck)
+        except (KeyError, ValueError, TypeError, IndexError) as err:
+            raise HTTPException(400, f"deck: {err}") from err
+        req.deck = {**req.deck, "house": [edge], "back_edge": edge}
     try:
         describe(req.deck)
         float(req.deck["height_in"])
@@ -208,7 +234,7 @@ async def analyze(req: WallRequest) -> dict:
         raise HTTPException(400, f"deck: {err}") from err
 
     if FLOW == "p2":
-        return await _wall_p2(req, photo, size, t0)
+        return await (_free_p2 if free else _wall_p2)(req, photo, size, t0)
 
     # The model's marks differ from call to call, and now and then give no camera (one in two angled tries, 11-24):
     # asked once more before the photo is given up on.
@@ -351,8 +377,106 @@ def _p2_cameras(photo: bytes, size: tuple[int, int], deck: dict) -> dict:
             "lights": [r[0].get("light") for _, r in readings if isinstance(r[0].get("light"), dict)]}
 
 
-async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: float) -> dict:
-    r = await run_in_threadpool(_p2_cameras, photo, size, req.deck)
+def _no_house_edge(deck: dict) -> bool:
+    """A deck drawn with no edge on a house wall: it has an outline and neither a ledger nor a house edge."""
+    return isinstance(deck.get("outline"), list) and not ((deck.get("ledger") or []) + (deck.get("house") or []))
+
+
+def _read_scene(photo: bytes) -> dict:
+    """What the photo is of, for a deck sent with no edge on a house wall: SCENE_READINGS answers to the scene prompt
+    (tuning/prompts/scene.txt), made at once; all asked once more when none says. {answers, errors, seconds}."""
+    prompt = (TUNING_DIR / "prompts" / "scene.txt").read_text().strip()
+
+    def ask() -> dict:
+        answer = gemini.analyze([prompt, (photo, "image/jpeg")], timeout=120)
+        if not isinstance(answer, dict):
+            raise ValueError("the scene analysis answer is not a JSON object")
+        return answer
+
+    t0 = time.time()
+    answers, errors = [], []
+    for attempt in range(SCENE_TRIES):
+        for fut in [_marker.submit(ask) for _ in range(SCENE_READINGS)]:
+            try:
+                answers.append(fut.result())
+            except (ValueError, gemini.GeminiError) as err:
+                errors.append(str(err)[:200])
+        if freestanding.house_vote(answers) is not None:
+            break
+        log.warning("deck scene: try %d of %d, no reading says what the photo is of: %s", attempt + 1, SCENE_TRIES,
+                    errors)
+    return {"answers": answers, "errors": errors, "seconds": round(time.time() - t0, 1)}
+
+
+def _ground_cameras(size: tuple[int, int], deck: dict, answers: list) -> dict:
+    """What _p2_cameras gives, for a deck standing on open ground in a photo with no house wall to put it against: the
+    camera from the scene readings (freestanding.ground_spec: their fence, else a level camera 5 ft up), the deck on
+    the open ground, square to the camera. No wall is read, and the image model is not asked whether the photo has a
+    deck already. Raises HTTPException(422, NO_OPEN_GROUND) when the photo has no room for the deck."""
+    try:
+        spec = freestanding.ground_spec(deck, size, answers)
+        cam = camera.ground_camera(size, spec)
+        placement = camera.place(deck, cam, None)
+        eng = camera.engine_camera(deck, cam, placement)
+        engine = {"projection": "perspective", "eye": [float(v) for v in eng["eye"]],
+                  "target": [float(v) for v in eng["target"]], "up": [float(v) for v in eng["up"]],
+                  "fovDeg": float(eng["fovDeg"])}
+        if not _finite(engine["eye"] + engine["target"] + engine["up"] + [engine["fovDeg"]]):
+            raise ValueError("the ground camera is degenerate (not finite)")
+        placement = {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in placement.items()}
+        problems = camera.fit_problems(deck, cam, placement)
+        if problems:
+            raise ValueError("this photo cannot show this deck: " + "; ".join(problems))
+    except (KeyError, TypeError, ValueError, IndexError) as err:
+        log.warning("deck ground: no place for the deck in this photo: %s", err)
+        raise HTTPException(422, NO_OPEN_GROUND) from err
+    lights = freestanding.lights(answers)
+    return {"verdict": None, "detect_text": "not asked: the deck stands on open ground", "detect_tries": 0,
+            "old_box": None, "cleaned_by": None, "clean_moved": None, "old_deck_seen": [], "clean": None,
+            "src": "original",
+            "marks": {"label": f"open ground, the camera from {'a fence' if spec['camera_from'] == 'fence' else 'the default'}",
+                      "light": camera.voted_light(lights)},
+            "cam": cam, "placement": placement, "engine": engine, "readings": [], "failed_readings": [],
+            "lights": lights, "ground": spec}
+
+
+async def _free_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: float) -> dict:
+    """A deck drawn with no edge on a house wall (req.deck carries its back edge as its house edge): against the
+    photo's house wall when the photo shows one (the wall flow, as for a deck drawn on a wall), on the open ground
+    when it shows none. A deck the photo's house wall cannot take is refused with what to do about it."""
+    scene = await run_in_threadpool(_read_scene, photo)
+    house = freestanding.house_vote(scene["answers"])
+    if house is None:
+        raise HTTPException(502, "scene analysis: " + ("; ".join(scene["errors"][-2:]) or "no answer"))
+    free = {"back_edge": req.deck["back_edge"], "house": house,
+            "houses": [a.get("house") for a in scene["answers"]], "scene_seconds": scene["seconds"]}
+    ground = None
+    if house in ATTACH_WHEN:
+        try:
+            answer = await _wall_p2(req, photo, size, t0)
+        except HTTPException as err:
+            if err.status_code != 422:
+                raise
+            log.warning("deck free: the photo's house wall cannot take the deck: %s", err.detail)
+            raise HTTPException(422, CANNOT_ATTACH) from err
+        free["mode"] = "attached"
+    else:
+        r = await run_in_threadpool(_ground_cameras, size, req.deck, scene["answers"])
+        answer = await _wall_p2(req, photo, size, t0, r)
+        ground = r["ground"]
+        free.update(mode="standalone", camera_from=ground["camera_from"], placed=ground["placed"])
+    with _jobs_lock:
+        job = _jobs.get(answer["job"])
+    if job is not None:  # beside wall.json: what the photo was read as, and where the deck was put by it
+        await run_in_threadpool(_write, job.out, {"scene.json": {
+            **free, "errors": scene["errors"], "ground": ground, "answers": scene["answers"]}})
+    log.info("deck free %s: house %s (%s), %s", answer["job"], house, free["houses"], free["mode"])
+    return {**answer, "wall": {**answer["wall"], **free}}
+
+
+async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: float, r: dict | None = None) -> dict:
+    if r is None:  # given: the cameras of a deck standing on open ground (_ground_cameras), no wall read
+        r = await run_in_threadpool(_p2_cameras, photo, size, req.deck)
     clean, base, restored = None, None, None
     if r["clean"] is not None:  # the photo itself, with the model's picture only where the old deck was
         base, restored = await run_in_threadpool(pipeline2.restore_photo, photo, r["clean"], r["old_box"])
@@ -379,7 +503,7 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
         light = None
     with _jobs_lock:
         _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
-                         engine, clean, out, flow="p2")
+                         engine, clean, out, flow="p2", ground=r.get("ground") is not None)
     seconds = round(time.time() - t0, 1)
     solved = {k: v for k, v in cam.items() if k not in ("snapped_lines",)}
     files = {"photo.jpg": photo, "deck.json": req.deck, "wall.json": {
@@ -490,7 +614,7 @@ async def render(req: ComposeRequest) -> dict:
         raise HTTPException(404, "unknown or expired job; send the photo to /api/deck/analyze again")
     prompt_name = req.prompt or "auto"
     if prompt_name == "auto" and job.flow == "p2":
-        prompt_name = P2_PROMPT
+        prompt_name = GROUND_PROMPT if job.ground else P2_PROMPT
     if prompt_name == "auto":
         seen = job.cam["camera_height_ft"] > float(job.deck["height_in"]) / 12 + FLOOR_SEEN_FT
         prompt_name = "v10k" if seen else "v10j"
