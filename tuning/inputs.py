@@ -204,15 +204,33 @@ def _image(src: Path | bytes | Image.Image) -> Image.Image:
 
 
 def above_ground(deck_png: Path | bytes | Image.Image, ground_png: Path | bytes | Image.Image, tolerance: float = 40.0) -> Image.Image:
-    """The deck render without what lies under the ground (pier footings): the same camera rendered once without the
-    ground (transparent around the deck) and once with it. A deck pixel the ground render shows differently is hidden
-    by the ground there, so it goes. Pixels past the ground disc, or on its faded rim, stay."""
+    """The deck render without what lies under the ground (pier footings, the beam of a deck too low for posts): the
+    same camera rendered once without the ground (transparent around the deck) and once with it. A deck pixel the
+    ground render shows differently is hidden by the ground there, so it goes. Pixels past the ground disc, or on its
+    faded rim, stay.
+
+    Differently is `tolerance` apart in colour. That alone misses a buried part in the deck's own shadow: the beam of
+    a 12 in deck and the shadowed grass over it are 30-odd apart, and what stayed of the beam lay on the lawn like a
+    plank. So grass in front of the deck is also told by its colour: a pixel the ground render shows green where the
+    deck render is not green, at any distance one can see (12). Green is how far green leads red and blue, as a share
+    of the brightness: the engine's grass reads 0.05 and up in the sun and more in shade, the deck's wood, concrete
+    and paint 0 or less. Where the ground is not green (the plain style's) this never fires, and the plain distance
+    decides alone.
+
+    Last, what is left of a buried part along its outline goes (thin lines hanging under the deck): a kept pixel that
+    belongs to nothing 5 px thick and lies within 2 px of a removed one. Only real deck pixels count there, alpha
+    >= 8: the engine's deck render carries faint specks, alpha 1-7, all over the frame."""
     import numpy as np
 
     deck = np.asarray(_image(deck_png).convert("RGBA")).astype(np.float32)
     ground = np.asarray(_image(ground_png).convert("RGBA")).astype(np.float32)
     diff = np.linalg.norm(deck[..., :3] - ground[..., :3], axis=2)
-    buried = (deck[..., 3] > 0) & (ground[..., 3] > 200) & (diff > tolerance)
+
+    def green(rgb):
+        return (rgb[..., 1] - np.maximum(rgb[..., 0], rgb[..., 2])) / (rgb[..., 0] + rgb[..., 1] + rgb[..., 2] + 30.0)
+
+    grass = (diff > 12.0) & (green(ground) >= 0.03) & (green(deck) <= 0.015)
+    buried = (deck[..., 3] > 0) & (ground[..., 3] > 200) & ((diff > tolerance) | grass)
     try:
         import cv2
 
@@ -227,6 +245,11 @@ def above_ground(deck_png: Path | bytes | Image.Image, ground_png: Path | bytes 
         n, labels, stats, _ = cv2.connectedComponentsWithStats((out[..., 3] > 0).astype(np.uint8), connectivity=8)
         small = np.isin(labels, np.where(stats[:, cv2.CC_STAT_AREA] < 40)[0]) & (labels > 0)
         out[small, 3] = 0
+        kept = out[..., 3] >= 8  # and the thin leftovers of a buried part along its outline
+        gone = ((deck[..., 3] >= 8) & ~kept).astype(np.uint8)
+        thick = cv2.morphologyEx(kept.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        thick = cv2.dilate(thick, np.ones((3, 3), np.uint8)) > 0
+        out[kept & ~thick & (cv2.dilate(gone, np.ones((5, 5), np.uint8)) > 0), 3] = 0
     except ImportError:
         pass
     return Image.fromarray(out.astype(np.uint8), "RGBA")
