@@ -75,6 +75,7 @@ MARK_READINGS = 3  # wall readings per picture, made at once: one reading of the
 RESTORE_MAX_SHARE = 0.4  # of the photo the deck-free picture may replace: real old decks took 5-27%; a doorstep or a
 #                          porch taken for one, 51-74% (the model's redrawn house), and then the photo is kept
 FLOW = os.environ.get("DECK_FLOW", "p2")  # "p2", or "two-step": the flow before 11-25 (v10j/v10k on the composite)
+LAWN_IN_FRONT = True  # the photo's lawn stands in front of the gap under a low deck's edge (tuning/lawn.py)
 P2_PROMPT = "p2e2"  # the deck kept as the engine drew it, the photo graded and the deck lit as the answer retouched
 #                    them (beautify_back), the deck close up beside it when sent; p2e1: light and shadows only
 #                    (blend_back); p2l2: the model restyles the deck and that part is pasted back (paste_back)
@@ -643,7 +644,11 @@ async def render(req: ComposeRequest) -> dict:
     p2 = None
     if job.flow == "p2":
         ground_im = await run_in_threadpool(_render_png, "ground_png", ground_raw, job.size)
-        p2 = await run_in_threadpool(pipeline2.compose_images, clean, deck_im, ground_im)
+        p2 = await run_in_threadpool(
+            pipeline2.compose_images, clean, deck_im, ground_im,
+            lawn={"deck": job.deck, "cam": job.cam, "placement": job.placement} if LAWN_IN_FRONT else None)
+        if (p2.get("lawn") or {}).get("error"):
+            log.warning("deck render %s: the lawn in front of the deck's edge was skipped: %s", req.job, p2["lawn"]["error"])
         composite = p2["rich"]
     else:
         composite = await run_in_threadpool(_composite, clean, deck_im)
@@ -707,6 +712,7 @@ async def render(req: ComposeRequest) -> dict:
                  "camera": job.engine, "camera_height_ft": job.cam["camera_height_ft"], "placement": job.placement,
                  "attempts": attempts, "kept": scores, "passed": passed, "cleaned": job.clean is not None,
                  "ai_deck": ai_deck,
+                 "lawn": p2.get("lawn") if p2 else None,
                  "seconds": seconds, "clean_wait_s": clean_wait, "prompt": text}}
     if job.clean is not None:  # p2: the photo with the old deck's place from clean.jpg, which analyze kept
         files["base.jpg" if job.flow == "p2" else "clean.jpg"] = clean

@@ -225,6 +225,12 @@ def shadow_from_ground(ground: Image.Image, deck_alpha, strength: float = 0.85, 
     width) is kept: on a drawing whose ground is textured grass (11-27) its dark blades came out as ~350 bits of shadow
     over the lawn, and the paste-back, which takes the model's pixels wherever there is shadow, took 40% of the photo
     from the model (now 2%; IoU vs shadow_map unchanged on the four harness photos, existing-deck 0.43 -> 0.84)."""
+    return _soften(shadow_ratio(ground, deck_alpha, k, cut, near), strength)
+
+
+def shadow_ratio(ground: Image.Image, deck_alpha, k: int = 61, cut: float = 0.75, near: float = 0.02):
+    """shadow_from_ground before it is blurred: per pixel, how much of the light the deck's shadow leaves (float32,
+    1 = no shadow)."""
     import cv2
     import numpy as np
 
@@ -242,7 +248,13 @@ def shadow_from_ground(ground: Image.Image, deck_alpha, strength: float = 0.85, 
     n, labels = cv2.connectedComponents(shadow, connectivity=8)
     touching = np.unique(labels[(by_deck > 0) & (shadow > 0)])
     shadow = np.isin(labels, touching[touching > 0])
-    ratio = np.where(shadow, ratio, 1.0).astype(np.float32)
+    return np.where(shadow, ratio, 1.0).astype(np.float32)
+
+
+def _soften(ratio, strength: float = 0.85):
+    """A shadow ratio as the composite uses it: its edge softened, and lighter by [strength]."""
+    import cv2
+
     return cv2.GaussianBlur(ratio, (0, 0), 2.0) ** strength
 
 
@@ -299,20 +311,42 @@ def restore_photo(photo: bytes, clean: bytes, box=None, threshold: float = 10.0,
     return _jpeg(Image.fromarray(out.clip(0, 255).astype(np.uint8))), info
 
 
-def compose_images(clean_jpeg: bytes, deck: Image.Image, ground: Image.Image, bare: Image.Image | None = None) -> dict:
+def compose_images(clean_jpeg: bytes, deck: Image.Image, ground: Image.Image, bare: Image.Image | None = None, *,
+                   lawn: dict | None = None) -> dict:
     """Step 4: {plain: the deck render (above the ground, RGBA, photo-sized) on the clean photo, rich: with its shadow
-    darkening the photo and the photo's colour, alpha: the deck's coverage, shadow: the shadow map}."""
+    darkening the photo and the photo's colour, alpha: the deck's coverage, shadow: the shadow map}.
+    lawn: {"deck", "cam", "placement"} of the job: the photo's lawn then stands in front of the gap under a low deck's
+    edge, in the shadow map (lawn.in_front; without bare only). The result then also has "lawn": what lawn.in_front
+    measured, or {"on": False, "error": ...} when it failed, in which case the shadow map is the one without the lawn:
+    the lawn is a finishing touch and never costs the composite."""
     import numpy as np
 
     clean = Image.open(io.BytesIO(clean_jpeg)).convert("RGBA")
     alpha = deck.getchannel("A")
     plain = Image.alpha_composite(clean, deck)
-    shade = shadow_map(ground, bare, alpha) if bare is not None else shadow_from_ground(ground, alpha)
+    told = None
+    if bare is not None:
+        shade = shadow_map(ground, bare, alpha)
+    elif lawn is None:
+        shade = shadow_from_ground(ground, alpha)
+    else:
+        ratio = shadow_ratio(ground, alpha)
+        try:
+            from . import lawn as lawn_front
+
+            ratio, told = lawn_front.in_front(ratio, np.asarray(clean.convert("RGB")).astype(np.float32),
+                                              np.asarray(alpha), lawn["deck"], lawn["cam"], lawn["placement"])
+        except Exception as err:  # noqa: BLE001 -- the lawn must never cost the composite
+            told = {"on": False, "error": f"{type(err).__name__}: {err}"[:200]}
+        shade = _soften(ratio)
     shaded = np.asarray(clean).astype(np.float32)
     shaded[..., :3] *= shade[..., None]
     rich = Image.alpha_composite(Image.fromarray(shaded.clip(0, 255).astype(np.uint8), "RGBA"),
                                  match_colour(deck, clean))
-    return {"plain": _jpeg(plain), "rich": _jpeg(rich), "alpha": alpha, "shadow": shade}
+    out = {"plain": _jpeg(plain), "rich": _jpeg(rich), "alpha": alpha, "shadow": shade}
+    if told is not None:
+        out["lawn"] = told
+    return out
 
 
 def compose(photo: str) -> dict:
