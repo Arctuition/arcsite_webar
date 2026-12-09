@@ -462,6 +462,15 @@ async def _free_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
             "houses": [a.get("house") for a in scene["answers"]], "scene_seconds": scene["seconds"]}
     ground = None
     if house in ATTACH_WHEN:
+        walls = freestanding.notch_walls(req.deck)
+        if walls:  # an L: round the house's corner, its inner corner's two edges on the two walls, not its back edge
+            req.deck = {**req.deck, "house": [w["edge"] for w in walls], "walls": walls}
+        free["house_edges"] = list(req.deck["house"])
+        # the edges put against the house, each [[x, y], [x, y]] in the outline's feet: the 3D view draws the deck
+        # with no railing along them (the engine's "bareEdges"), as it draws none along a wall drawn in the design
+        pts = req.deck["outline"]
+        bare = [[[float(v) for v in pts[i][:2]], [float(v) for v in pts[(i + 1) % len(pts)][:2]]]
+                for i in free["house_edges"]]
         try:
             answer = await _wall_p2(req, photo, size, t0)
         except HTTPException as err:
@@ -470,6 +479,7 @@ async def _free_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
             log.warning("deck free: the photo's house wall cannot take the deck: %s", err.detail)
             raise HTTPException(422, CANNOT_ATTACH) from err
         free["mode"] = "attached"
+        answer = {**answer, "bare_edges": bare}
     else:
         r = await run_in_threadpool(_ground_cameras, size, req.deck, scene["answers"])
         answer = await _wall_p2(req, photo, size, t0, r)

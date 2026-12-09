@@ -2,6 +2,7 @@
 tuning/freestanding.py in arcsite_webar. Nothing here calls a model or a server.
 
   back_edge(deck)                  which outline edge is taken to face the house (or, with no house, away from the camera)
+  notch_walls(deck)                the two edges of an L's inner corner as house walls: the deck goes round the house's corner
   house_vote(readings)             what several scene readings say the photo is of: "main", "edge", "other" or "none"
   fence_line(answer, size)         one reading's fence -> the ground's vanishing line and the camera's height (the recipe)
   fence_camera(readings, size)     the same from several readings: the middle one, when two or more agree; else None
@@ -84,6 +85,52 @@ def back_edge(deck: dict) -> int:
         ux, uy = _unit((sx, sy))
         return min(cands, key=lambda i: (round(outward(i)[0] * ux + outward(i)[1] * uy, 6), -round(length(i), 6), i))
     return min(cands, key=lambda i: (-round(length(i), 6), i))
+
+
+NOTCH_MIN_FT = 2.0      # each edge of the inner corner at least this long: shorter is a jog in the outline, not a wall
+NOTCH_SQUARE_DEG = 15.0  # and the two within this of square to each other, as a house's corner is
+
+
+def notch_walls(deck: dict) -> list:
+    """For a deck with no ledger or house edge whose outline has one inner corner (an L): the two edges meeting there,
+    as the house wall runs the engine exports for a deck drawn on walls ([{"edge", "a", "b", "wraps": True}], a and b
+    the edge's ends in the outline's feet). In a photo of a house such a deck goes round the house's corner, the
+    corner standing in the L's inner corner (the user, 12-09: his L, put with the end of its arm on the wall, stood
+    out 23 ft toward the camera, apart from the house). "wraps" tells camera.place that the wall's end at the inner
+    corner is the house's corner whatever the photo's reading calls that end. [] for any other outline -- none or
+    several inner corners, one not square, one too short, or one a flight of stairs comes down from -- which
+    keeps its back edge (back_edge)."""
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in deck["outline"]]
+    except (KeyError, TypeError, ValueError, IndexError):
+        return []
+    n = len(pts)
+    if n < 5:
+        return []
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n)) / 2
+    sign = 1.0 if area >= 0 else -1.0
+
+    def turn(k):  # < 0 at an inner corner
+        a, b, c = pts[k - 1], pts[k], pts[(k + 1) % n]
+        return ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) * sign
+
+    inner = [k for k in range(n) if turn(k) < -1e-6]
+    if len(inner) != 1:
+        return []
+    k = inner[0]
+    before, after = (k - 1) % n, k
+    a, b, c = pts[before], pts[k], pts[(k + 1) % n]
+    la, lc = math.dist(a, b), math.dist(b, c)
+    if min(la, lc) < NOTCH_MIN_FT:
+        return []
+    cos = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (la * lc)
+    if abs(cos) > math.sin(math.radians(NOTCH_SQUARE_DEG)):
+        return []
+    stairs = {s.get("edge") for s in deck.get("stairs") or [] if isinstance(s, dict)}
+    if stairs & {before, after}:
+        return []
+    return [{"edge": before, "a": list(a), "b": list(b), "wraps": True},
+            {"edge": after, "a": list(b), "b": list(c), "wraps": True}]
 
 
 # ---------------------------------------------------------------- what the photo is of

@@ -453,8 +453,11 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
         # the corner is beside the house, out of the picture or behind it -- the photo is the truth (the user, 11-27:
         # a deck round the right corner of a 24 ft wall, put on a 22 ft wall, had been pushed onto the wall whole,
         # its wing standing inside the house).
+        # wall["wraps"] (freestanding.notch_walls): the wall is one edge of an L's inner corner, so the end the deck
+        # runs past is the house's corner by the design itself -- where the reading calls that end of the photo's
+        # wall cut by the frame, the corner is taken at the cut and what lies past it is out of the picture.
         past = [(gap, side) for gap, side in ((from_left, "left"), (from_right, "right"))
-                if gap < -PAST_CORNER_FT and cam.get(f"{side}_end") == "corner"]
+                if gap < -PAST_CORNER_FT and (cam.get(f"{side}_end") == "corner" or wall.get("wraps"))]
         if past:
             gap, side = min(past)
             left = from_left if side == "left" else photo_len - width - from_right
