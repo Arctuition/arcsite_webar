@@ -107,7 +107,7 @@ L 形绕墙角（2026-12-09）：贴墙这一支里，轮廓恰好有一个内�
 
 ## 一次出图流程（12-09，`one_shot`）
 
-默认关闭。请求 `/api/deck/analyze` 时带 `one_shot: true`，或服务端设 `DECK_ONE_SHOT=1`（对所有请求生效）才走；不带时两个接口和以前完全一样。走这个流程的客户端必须把 analyze 返回的 `views` 也画出来传给 render。
+默认打开（12-09 起）：不带任何参数的 `/api/deck/analyze` 就走这个流程，客户端必须把返回的 `views` 也画出来传给 render，否则 render 回 400。要回到之前的 p2 流程：服务端设 `DECK_ONE_SHOT=0`，或单次请求带 `one_shot: false`（只对这一个 job）。webar 自己的页面（`static/app.js`）还没改成新流程，它的请求固定带 `one_shot: false`，仍走 p2。
 
 1. **analyze** 在原来的分析之后多两步（`app/deck_render.py` 的 `_one_shot`）：
    - **定画幅**（`tuning/widen.py` 的 `frame`，纯计算）：deck 的地板、栏杆顶、落地轮廓、楼梯加 6% 余量要全部落在画面里。相机不转、不升降、焦距不变；先只加大画幅，deck 有部分落在镜头侧后方时相机沿朝向水平后退（每次 0.5 ft），直到都在镜头前且画幅不超过照片的 1.6 倍。照片本来就装得下时这一步和下一步都跳过。

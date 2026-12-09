@@ -796,7 +796,7 @@ async function postJson(url, body, signal) {
 
 // The camera the photo was taken from, for this photo and this deck
 async function analyze(signal) {
-  const view = await postJson("/api/deck/analyze", { photo: await toBase64(photo.source.blob), deck: state.model.deck }, signal);
+  const view = await postJson("/api/deck/analyze", { photo: await toBase64(photo.source.blob), deck: state.model.deck, one_shot: false }, signal);
   if (!view.job || !view.camera) throw new Error("the server's analysis has no camera");
   return view;
 }
