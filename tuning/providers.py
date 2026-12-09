@@ -58,15 +58,18 @@ def _open(request: urllib.request.Request) -> dict:
         raise ProviderError("network: the reply was not JSON") from err
 
 
-def gemini(model: str, parts: list[Part], photo_size: tuple[int, int]) -> tuple[bytes, str | None]:
-    image, text, reason = gemini_answer(model, parts, photo_size)
+def gemini(model: str, parts: list[Part], photo_size: tuple[int, int],
+           image_size: str | None = None) -> tuple[bytes, str | None]:
+    image, text, reason = gemini_answer(model, parts, photo_size, image_size)
     if image:
         return image, text
     raise ProviderError(f"no image ({reason}): {text}"[:400])
 
 
-def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int]) -> tuple[bytes | None, str | None, str]:
-    """The image (or None: some prompts let the model answer in words only), all the text, and the finish reason."""
+def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int],
+                  image_size: str | None = None) -> tuple[bytes | None, str | None, str]:
+    """The image (or None: some prompts let the model answer in words only), all the text, and the finish reason.
+    image_size ("2K"): the size asked of the model, for the calls whose answer is the picture itself."""
     target = photo_size[0] / photo_size[1]
     ratio = min(GEMINI_RATIOS, key=lambda r: abs(int(r.split(":")[0]) / int(r.split(":")[1]) - target))
     body = {
@@ -75,7 +78,8 @@ def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int]) ->
             else {"inline_data": {"mime_type": _mime(p[1]), "data": base64.b64encode(p[1]).decode()}}
             for p in parts
         ]}],
-        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": ratio}},
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"],
+                             "imageConfig": {"aspectRatio": ratio, **({"imageSize": image_size} if image_size else {})}},
     }
     request = urllib.request.Request(
         GEMINI_URL.format(model=model), data=json.dumps(body).encode(), method="POST",

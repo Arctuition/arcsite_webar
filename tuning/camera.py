@@ -143,6 +143,43 @@ def _focal_from(v1, v2, c) -> float | None:
 # ---------------------------------------------------------------- pixel lines
 
 
+INSIDE_CORNER_MAX_VP = 1.0  # of the picture's width from the corner: lines that meet farther off are as good as
+#                             parallel (the front of a garage beside the wall, a column), and tell nothing. Real
+#                             second walls met 0.13-0.62 widths off; the garage front's marks, 1.2-34 (12-09)
+
+
+def inside_corner(marks: dict, w: int, h: int) -> str | None:
+    """The end ("left" or "right") of the photo's wall where the other wall marked there (marks.side_wall) comes
+    forward, toward the camera -- an inside corner, a wing of the house, which no deck goes round; None when that
+    wall runs back from the corner (the house's outside corner), or when its lines do not say.
+    The wall's own lines say it: they meet at a vanishing point. Running back, the wall lies between the corner and
+    that point; coming forward, it lies on the corner's other side, its lines opening toward the camera. Read from
+    the picture alone, not from the solved camera (12-09: the back wall with a wing on its left, 11 readings of 11
+    inside; the house seen past its right corner, 25 of 25 outside)."""
+    side = marks.get("side_wall") or {}
+    base_raw = marks.get("base_line") or (marks.get("existing_deck") or {}).get("surface_line")
+    if side.get("end") not in ("left", "right") or not base_raw:
+        return None
+    try:
+        a, b = _segments([base_raw], w, h)[0]
+        lines = [(p, q) for p, q in _segments(side.get("lines"), w, h) if abs(q[0] - p[0]) > 0.3 * abs(q[1] - p[1])]
+    except Exception:  # noqa: BLE001 -- marks the model wrote oddly tell nothing
+        return None
+    if len(lines) < 2:  # its uprights meet nowhere near
+        return None
+    v = vanishing_point(lines)
+    if v is None or abs(v[2]) < 1e-12:
+        return None
+    left, right = (a, b) if a[0] <= b[0] else (b, a)
+    corner_x = (left if side["end"] == "left" else right)[0]
+    vp_x = v[0] / v[2]
+    wall_x = float(np.mean([[p[0], q[0]] for p, q in lines]))
+    beside = (wall_x - corner_x) * (1 if side["end"] == "right" else -1)  # > 0: off the wall, past that end
+    if abs(vp_x - corner_x) > INSIDE_CORNER_MAX_VP * w or beside <= 0:  # lines drawn on the wall itself say nothing
+        return None
+    return side["end"] if (vp_x - corner_x) * (wall_x - corner_x) < 0 else None
+
+
 def detect_lines(jpeg: bytes) -> np.ndarray:
     """Straight segments in the photo (OpenCV's line segment detector), as an (n, 2, 2) array of pixel end points."""
     import cv2
@@ -408,6 +445,7 @@ def solve(marks: dict, w: int, h: int, detected: np.ndarray | None = None) -> di
         if not moved:
             step = [v / 2 for v in step]
     out = geometry(params)
+    out["inside_corner"] = inside_corner(marks, w, h)
     out.update({
         "fit_cost": _fit_cost(params, fams_used, w, h, DEFAULT_HFOV),
         "lines": {"along": len(along), "vertical": len(vertical), "side": len(side_lines)},
@@ -457,7 +495,8 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
         # runs past is the house's corner by the design itself -- where the reading calls that end of the photo's
         # wall cut by the frame, the corner is taken at the cut and what lies past it is out of the picture.
         past = [(gap, side) for gap, side in ((from_left, "left"), (from_right, "right"))
-                if gap < -PAST_CORNER_FT and (cam.get(f"{side}_end") == "corner" or wall.get("wraps"))]
+                if gap < -PAST_CORNER_FT and (cam.get(f"{side}_end") == "corner" or wall.get("wraps"))
+                and side != cam.get("inside_corner")]  # a wing of the house stands there (inside_corner)
         if past:
             gap, side = min(past)
             left = from_left if side == "left" else photo_len - width - from_right
@@ -499,6 +538,17 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
     return {"x_ft": spots[best], "width_ft": width, "how": best}
 
 
+def _runs_past(deck: dict, wall: dict) -> list[str]:
+    """The ends ("left", "right") of its house wall the deck runs on past by the design (place's test)."""
+    from .describe import Frame
+
+    f = Frame(deck)
+    xs = [p[0] for p in f.points]
+    ends = sorted(f._x(p) - f.x0 for p in (wall["a"], wall["b"]))
+    gaps = {"left": -ends[0], "right": ends[1] - (max(xs) - min(xs))}
+    return [side for side, gap in gaps.items() if gap < -PAST_CORNER_FT]
+
+
 SIDE_WALL_BONUS = 2.0  # the photo shows the other wall at the corner the deck goes round
 SIDE_WALL_MIN_LINE = 200  # its longest marked line, in the marks' 0-1000 units: real side walls gave 255-321 (11-30);
 #                           ones the model made up out of a porch roof or an entry recess at most 126
@@ -510,7 +560,8 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
     """Which of the design's house walls the photo's wall is, for a deck on two or more of them (a deck round a
     corner can be photographed from either side; the canvas has no left or right shape to tell). Each wall with a run
     is tried as the photo's: the deck placed by it (place), then scored by the photo's evidence -- the other wall seen
-    at the corner the deck goes round (marks.side_wall, when its lines are long enough to be a wall), else the longest
+    at the corner the deck goes round (marks.side_wall, when its lines are long enough to be a wall and it runs back
+    from the corner: one that comes forward is a wing, inside_corner, and a deck past that end is ruled out), else the longest
     house wall, as before; how much of the deck the picture shows breaks ties; problems (fit_problems) rule a wall out.
     The photo wall's length is no evidence: the model often marks a section of the house (its entry), and a design
     wall twice as long flipped a placement the user had liked (11-30). Returns (the deck with that wall as its
@@ -528,7 +579,7 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
         d = {**deck, "main_edge": w["edge"]}
         pl = place(d, cam, w)
         score, why = 0.0, []
-        if side_wall_end and pl.get("past_corner") == side_wall_end:
+        if side_wall_end and pl.get("past_corner") == side_wall_end and side_wall_end != cam.get("inside_corner"):
             score += SIDE_WALL_BONUS
             why.append(f"side wall seen at its {side_wall_end} corner")
         share = in_frame(d, cam, pl)
@@ -536,6 +587,9 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
         if default is not None and w["edge"] == default.get("edge"):
             score += MAIN_WALL_BONUS
         problems = fit_problems(d, cam, pl)
+        inside = cam.get("inside_corner")
+        if inside and inside in _runs_past(d, w):  # by the design it goes on past that end, where the wing stands
+            problems = problems + [f"the deck would run into the house's wing at the wall's {inside} end"]
         rows.append({"edge": w["edge"], "score": round(score, 3), "in_frame": round(share, 2), "how": pl["how"],
                      "why": why, "problems": problems, "_deck": d, "_placement": pl})
     best = max(rows, key=lambda r: (not r["problems"], r["score"]))

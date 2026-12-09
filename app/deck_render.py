@@ -24,6 +24,17 @@ tuning/freestanding.py):
             CANNOT_ATTACH. No such wall: the deck stands on the open ground, square to the camera, the camera from the
             readings' fence, else a level one 5 ft up; no wall is read and the image model is not asked.
   /render   as above, with GROUND_PROMPT (p2e2 with no house named) for a deck standing on open ground.
+
+The one-call flow (12-09; a request's one_shot: true, or DECK_ONE_SHOT=1 for every job), on the same two routes:
+  /analyze  as above, then: a photo that does not hold the whole deck is made wider (tuning/widen.py: the same camera
+            with a larger frame, stepped straight back when part of the deck stands beside it, never turned; the
+            image model paints what the photo does not show, and the photo itself is put back). The answer's width,
+            height and camera are then the wider picture's -- a frame centred on the camera's axis that the server
+            cuts down -- and it carries "views", high views of the deck for the 3D view to draw too. No "detail".
+  /render   the job, deck_png (the deck alone from the answer's camera) and views {name: PNG}; no ground_png. The
+            image model builds the deck into the photo in one call (tuning/oneshot.py) from those pictures and a
+            plan drawn here: the deck's direction from deck_png, its size and exact place worked out by the model.
+            The answer is the wider picture's size. The deck is the model's, not the 3D view's pixels.
 """
 
 from __future__ import annotations
@@ -50,7 +61,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from app import gemini
-from tuning import camera, check, freestanding, inputs, pipeline2, providers
+from tuning import camera, check, freestanding, inputs, oneshot, pipeline2, providers, widen
 from tuning.describe import _edge_no, describe
 from tuning.run import FLOOR_SEEN_FT, HERE as TUNING_DIR, build_parts, prompt_text
 
@@ -88,6 +99,11 @@ CANNOT_ATTACH = ("We couldn\u2019t fit this deck against the house in this photo
                  "wall, or draw the house wall in your design.")  # shown to the user as it is
 NO_OPEN_GROUND = ("We couldn\u2019t find enough open ground for this deck in this photo. Try a photo taken from "
                   "farther back.")  # shown to the user as it is
+ONE_SHOT = os.environ.get("DECK_ONE_SHOT", "") == "1"  # the flow of 12-09 for every job, whatever the request says: the
+#                    photo made wider when it does not hold the deck (tuning/widen.py), then the image model builds
+#                    the deck into it in one call from the 3D view's pictures of it (tuning/oneshot.py). Off, a
+#                    request asks for it with one_shot: true; the client must then draw analyze's "views" too
+ONE_PROMPT = "one1"  # tuning/oneshot.py's prompt, as the answers name it
 JOB_TTL_S = 30 * 60
 PROMPT_NAME = re.compile(r"[\w-]+")
 
@@ -113,6 +129,7 @@ class Job:
     lock: threading.Lock = field(default_factory=threading.Lock)
     flow: str = "two-step"
     ground: bool = False  # the deck stands on open ground: no wall was read (GROUND_PROMPT)
+    one: dict | None = None  # the one-call flow (ONE_SHOT): {photo, size, draw_size, full_size, crop, widened}
 
 
 def _sweep() -> None:
@@ -214,6 +231,9 @@ def _write(out: Path, files: dict[str, bytes | str | dict]) -> None:
 class WallRequest(BaseModel):
     photo: str = Field(description="the house photo, base64 JPEG (long side 2048, quality 92)")
     deck: dict = Field(description="the deck as the engine exports it (DeckPhotoDeck.json)")
+    one_shot: bool | None = Field(None, description="true: the one-call flow -- the answer's width, height and camera "
+                                                    "are those of a wider photo when the photo does not hold the "
+                                                    "deck, and its views are to be drawn and sent to render too")
 
 
 @router.post("/api/deck/analyze")
@@ -521,9 +541,16 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     except Exception:  # noqa: BLE001 -- drawn in the view's own sun then
         log.warning("deck wall p2: no light", exc_info=True)
         light = None
+    one, views, draw = None, None, size
+    if ONE_SHOT or req.one_shot:
+        one, engine, views = await run_in_threadpool(
+            _one_shot, base if base is not None else photo, size, _with_main_edge(req.deck, placement), cam, placement,
+            engine, r.get("ground") is not None)
+        draw = tuple(one["draw_size"])
+        detail = None  # the high views show the deck's parts
     with _jobs_lock:
         _jobs[key] = Job(time.time(), photo, size, _with_main_edge(req.deck, placement), r["marks"], cam, placement,
-                         engine, clean, out, flow="p2", ground=r.get("ground") is not None)
+                         engine, clean, out, flow="p2", ground=r.get("ground") is not None, one=one)
     seconds = round(time.time() - t0, 1)
     solved = {k: v for k, v in cam.items() if k not in ("snapped_lines",)}
     files = {"photo.jpg": photo, "deck.json": req.deck, "wall.json": {
@@ -536,16 +563,49 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
     if r["clean"] is not None:
         files["clean.jpg"] = r["clean"]
         files["base.jpg"] = base
+    if one is not None:
+        files["wall.json"]["one_shot"] = {**{k: v for k, v in one.items() if k not in ("photo", "canvas")},
+                                          "views": views}
+        if one["widened"]:
+            files["wide.jpg"], files["wide-canvas.jpg"] = one["photo"], one["canvas"]
     await run_in_threadpool(_write, out, files)
     log.info("deck wall p2 %s: %s on the %s photo (deck: %s), %.1f s", key, wall["label"], r["src"], r["verdict"], seconds)
-    return {"job": key, "width": size[0], "height": size[1], "camera": engine, "wall": wall, "seconds": seconds,
-            **({"detail": detail} if detail else {}), **({"light": light} if light else {})}
+    return {"job": key, "width": draw[0], "height": draw[1], "camera": engine, "wall": wall, "seconds": seconds,
+            **({"detail": detail} if detail else {}), **({"light": light} if light else {}),
+            **({"views": views} if views else {})}
+
+
+def _one_shot(photo: bytes, size: tuple[int, int], deck: dict, cam: dict, placement: dict, engine: dict,
+              ground: bool) -> tuple[dict, dict, list]:
+    """The one-call flow's part of analyze: (the job's record, the camera the 3D view draws the deck from, the high
+    views it draws too). The photo is made wider when it does not hold the deck (tuning/widen.py); a wider picture
+    that could not be made, or that moved the photo, is given up for the photo as it is, the rendering going on with
+    the part of the deck it shows. A deck on open ground is not widened: its camera is not the wall's."""
+    one = {"photo": photo, "size": list(size), "draw_size": list(size), "full_size": list(size), "crop": None,
+           "widened": False}
+    if not ground:
+        try:
+            wide = widen.widen(photo, deck, cam, placement)
+        except (widen.NotAligned, providers.ProviderError, ValueError) as err:
+            log.warning("deck one-shot: the photo was not made wider: %s", err)
+            wide, one["not_widened"] = None, str(err)[:300]
+        if wide is not None:
+            one.update(photo=wide["photo"], canvas=wide["canvas"], size=wide["size"], draw_size=wide["draw_size"],
+                       full_size=wide["full_size"], crop=wide["crop"], widened=True, back_ft=wide["back_ft"],
+                       fit=wide["fit"], tries=wide["tries"], model=wide["model"],
+                       in_frame=[round(widen.in_frame(deck, cam, placement), 2),
+                                 round(widen.in_frame(deck, wide["cam"], placement), 2)])
+            engine = camera.engine_camera(deck, wide["axis_cam"], placement)
+    return one, engine, oneshot.view_cameras(deck, engine)
 
 
 class ComposeRequest(BaseModel):
     job: str
     deck_png: str = Field(description="the engine's render of the deck alone, transparent, base64 PNG")
-    ground_png: str = Field(description="the same camera with the ground shown, base64 PNG")
+    ground_png: str | None = Field(None, description="the same camera with the ground shown, base64 PNG; not needed "
+                                                      "for a job analyzed with one_shot")
+    views: dict[str, str] | None = Field(None, description="for a job analyzed with one_shot: analyze's views as "
+                                                           "the 3D view drew them, name -> transparent base64 PNG")
     detail_png: str | None = Field(None, description="the deck alone from analyze's detail camera, at its size, "
                                                       "transparent, base64 PNG: the deck close up for the image model")
     style: str
@@ -620,6 +680,60 @@ def _attempts(model: str, parts: list, size: tuple[int, int], composite: bytes, 
     return best[1], best[2], scores
 
 
+async def _render_one(req: ComposeRequest, job: Job, t0: float) -> dict:
+    """render for a job analyzed with one_shot: the image model builds the deck into the (wider) photo in one call,
+    from the deck as the photo's camera sees it, the high views and the plan (tuning/oneshot.py)."""
+    one = job.one
+    size = tuple(one["size"])
+    names = [name for name, _ in oneshot.VIEW_TURNS]
+    missing = [n for n in names if not (req.views or {}).get(n)]
+    if missing:
+        raise HTTPException(400, f"views is missing {', '.join(missing)}: draw each of analyze's views and send them")
+    deck_raw = _decode("deck_png", req.deck_png)
+    views_raw = {n: _decode(f"views.{n}", req.views[n]) for n in names}
+
+    def pictures():
+        im = _render_png("deck_png", deck_raw, tuple(one["full_size"]))  # drawn smaller past the 3D view's limit
+        if one["crop"]:
+            x, y, w, h = one["crop"]
+            im = im.crop((x, y, x + w, y + h))
+        if im.getchannel("A").getbbox() is None:
+            return None
+        for n, data in views_raw.items():
+            _render_png(f"views.{n}", data, oneshot.VIEW_SIZE)
+        return (oneshot.on_backdrop(_png(im)), {n: oneshot.on_backdrop(d, crop=True) for n, d in views_raw.items()},
+                oneshot.plan_png(job.deck, job.placement.get("main_edge"),
+                                 tuple(job.engine["eye"][:2]) if job.ground else None))
+
+    made = await run_in_threadpool(pictures)
+    if made is None:
+        raise HTTPException(422, "the 3D view drew no deck from this camera; send the photo to /api/deck/analyze again")
+    deck_view, views, plan = made
+    model = req.model or oneshot.MODEL
+    text = oneshot.prompt(job.deck, job.ground)
+    call = oneshot.parts(one["photo"], deck_view, views, plan, text)
+    try:
+        jpeg = await run_in_threadpool(oneshot.build, model, call, size)
+    except providers.ProviderError as err:
+        raise HTTPException(502, str(err)) from err
+    seconds = round(time.time() - t0, 1)
+    shown = prompt_text(call)
+    with job.lock:
+        job.composes += 1
+        out = job.out if job.composes == 1 else job.out / f"compose-{job.composes}"
+    files = {"deck.png": deck_raw, "deck-view.jpg": deck_view, "plan.png": plan, "result.jpg": jpeg,
+             **{f"view-{n}.jpg": v for n, v in views.items()},
+             "meta.json": {"job": req.job, "flow": "one-shot", "style": req.style, "model": model,
+                           "prompt_version": ONE_PROMPT, "camera": job.engine, "placement": job.placement,
+                           "widened": one["widened"], "size": list(size), "cleaned": job.clean is not None,
+                           "seconds": seconds, "prompt": shown}}
+    await run_in_threadpool(_write, out, files)
+    log.info("deck render one-shot %s: %s, %.1f s", req.job, model, seconds)
+    return {"image": base64.b64encode(jpeg).decode(), "mime": "image/jpeg", "width": size[0], "height": size[1],
+            "seconds": seconds, "model": model, "prompt_version": ONE_PROMPT, "prompt": shown, "attempts": [],
+            "passed": True, "cleaned": job.clean is not None, "widened": one["widened"]}
+
+
 @router.post("/api/deck/render")
 async def render(req: ComposeRequest) -> dict:
     _sweep()
@@ -632,6 +746,10 @@ async def render(req: ComposeRequest) -> dict:
         job = _jobs.get(req.job)
     if job is None:
         raise HTTPException(404, "unknown or expired job; send the photo to /api/deck/analyze again")
+    if job.one is not None:
+        return await _render_one(req, job, t0)
+    if not req.ground_png:
+        raise HTTPException(400, "ground_png is missing")
     prompt_name = req.prompt or "auto"
     if prompt_name == "auto" and job.flow == "p2":
         prompt_name = GROUND_PROMPT if job.ground else P2_PROMPT
@@ -642,7 +760,7 @@ async def render(req: ComposeRequest) -> dict:
     if not PROMPT_NAME.fullmatch(prompt_name) or not template_path.is_file():
         raise HTTPException(400, f"unknown prompt {prompt_name}")
     model = req.model or COMPOSE_MODEL
-    deck_raw, ground_raw = _decode("deck_png", req.deck_png), _decode("ground_png", req.ground_png)
+    deck_raw, ground_raw = _decode("deck_png", req.deck_png), _decode("ground_png", req.ground_png)  # checked above
     detail_raw = _decode("detail_png", req.detail_png) if req.detail_png else None
 
     def above() -> Image.Image:
