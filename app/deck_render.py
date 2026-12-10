@@ -25,8 +25,8 @@ tuning/freestanding.py):
             readings' fence, else a level one 5 ft up; no wall is read and the image model is not asked.
   /render   as above, with GROUND_PROMPT (p2e2 with no house named) for a deck standing on open ground.
 
-The one-call flow (12-09), the default (DECK_ONE_SHOT=0, or a request's one_shot: false, for the flow above), on the
-same two routes:
+The one-call flow (12-09), for a request that says one_shot: true (one that does not say takes the flow above, so a
+client that draws no views is served as before; DECK_ONE_SHOT=1 makes it the flow of those too), on the same two routes:
   /analyze  as above, then: a photo that does not hold the whole deck is made wider (tuning/widen.py: the same camera
             with a larger frame, stepped straight back when part of the deck stands beside it, never turned; the
             image model paints what the photo does not show, and the photo itself is put back). The answer's width,
@@ -100,10 +100,12 @@ CANNOT_ATTACH = ("We couldn\u2019t fit this deck against the house in this photo
                  "wall, or draw the house wall in your design.")  # shown to the user as it is
 NO_OPEN_GROUND = ("We couldn\u2019t find enough open ground for this deck in this photo. Try a photo taken from "
                   "farther back.")  # shown to the user as it is
-ONE_SHOT = os.environ.get("DECK_ONE_SHOT", "1") != "0"  # the flow of 12-09, on unless DECK_ONE_SHOT=0: the photo made
+ONE_SHOT = os.environ.get("DECK_ONE_SHOT", "0") == "1"  # the flow of 12-09 for a request that does not say which
+#                    it wants; off, so a client that draws no views gets the flow before it. The flow: the photo made
 #                    wider when it does not hold the deck (tuning/widen.py), then the image model builds the deck
 #                    into it in one call from the 3D view's pictures of it (tuning/oneshot.py); the client must draw
-#                    analyze's "views" too. A request's one_shot, true or false, says so for its own job
+#                    analyze's "views" too. A request's one_shot, true or false, says so for its own job,
+#                    and the deck page says true
 ONE_PROMPT = oneshot.PROMPT_NAME  # tuning/oneshot.py's prompt, as the answers name it
 SCENE_PROMPT_NAME = "deck-scene-v9"  # tuning/prompts/deck-scene-v9.txt, as the records name it
 JOB_TTL_S = 30 * 60
@@ -233,10 +235,11 @@ def _write(out: Path, files: dict[str, bytes | str | dict]) -> None:
 class WallRequest(BaseModel):
     photo: str = Field(description="the house photo, base64 JPEG (long side 2048, quality 92)")
     deck: dict = Field(description="the deck as the engine exports it (DeckPhotoDeck.json)")
-    one_shot: bool | None = Field(None, description="the one-call flow, the default (DECK_ONE_SHOT): the answer's "
+    one_shot: bool | None = Field(None, description="true: the one-call flow, which a client that draws views asks for: the answer's "
                                                     "width, height and camera are those of a wider photo when the "
                                                     "photo does not hold the deck, and its views are to be drawn "
-                                                    "and sent to render too. false: the flow before it, for this job")
+                                                    "and sent to render too. false, or left out (unless DECK_ONE_SHOT=1): the flow "
+                                                    "before it, with nothing more to draw")
 
 
 @router.post("/api/deck/analyze")
