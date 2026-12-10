@@ -32,39 +32,8 @@ HAND_HELD_FT = 5.2  # weak prior on the camera's height above the ground
 HEIGHT_SIGMA_FT = 3.0
 HEIGHT_WEIGHT = 5e-4  # vs the line cost: moves a straight-on camera's tilt freely, a well-constrained one hardly  # a phone's main camera, when the photo shows no two perpendicular directions
 
-WALL_PROMPT = """\
-You are measuring a photo of a house so a new deck can be drawn against one of its walls in correct perspective. \
-Pick the single exterior wall a deck would attach to: a ground-level wall the camera sees well, usually the one with the \
-main back or patio doors. Never pick a wall or wall section that holds garage doors or fronts a driveway; when the house \
-front has a garage, pick the section beside it with the entry door or the windows. Points are [y, x] normalized to 0-1000. Be precise: these lines are used to compute the camera.
-Return JSON:
-{"label": a short description of that wall,
- "base_line": [[y, x], [y, x]]: the left and right ends (in the image) of the line where that wall meets the ground. \
-Where bushes or furniture hide it, give where the wall would meet the ground behind them. If an existing deck or porch \
-covers the bottom of the wall so the ground there cannot be seen, give null,
- "left_end": "corner" if the wall's left end in the image is a visible building corner, "cut" if the wall runs out of \
-the picture or is hidden there,
- "right_end": the same for its right end,
- "top_line": [[y, x], [y, x]]: the top edge of that wall where it meets the roof or eave, its left and right ends,
- "horizontal_lines": up to 6 more long straight lines that run along that wall (siding courses, tops and bottoms of \
-windows and doors, trim, a fence or deck rim fixed to it), each [[y, x], [y, x]] with the two points far apart,
- "vertical_lines": up to 6 straight vertical building edges on or at that wall (its corners, sides of doors and windows, \
-downpipes), each [[y, x], [y, x]] with the two points far apart; prefer long ones such as the wall's corners from the \
-ground to the eave,
- "side_wall": null, or, if a building corner of that wall is visible together with the other wall meeting it there: \
-{"end": "left" or "right" (which end of the main wall), "lines": up to 4 long straight lines running along that other \
-wall (its ground line, top edge, siding, window tops), each [[y, x], [y, x]]},
- "doors": [{"type": "hinged", "french", "sliding" or "garage", "box": [ymin, xmin, ymax, xmax]}] for doors in that wall \
-(the box is the door opening itself, frame to frame, threshold to head),
- "existing_deck": null, or, for a deck, porch or patio already built against that wall: {"box": [ymin, xmin, ymax, xmax], \
-"surface_line": [[y, x], [y, x]] the left and right ends of the line where that wall meets the deck's floor, \
-"height_ft": how high that floor is above the ground (count the stair risers, about 7 inches each)},
- "light": the sunlight in the photo, read from its shadows and lit faces: {"sun": where the sun is as seen from the \
-camera: "left", "right", "camera" (behind the photographer: the walls facing the camera are lit), "house" (behind the \
-house: the walls facing the camera are in shade), "camera-left", "camera-right", "house-left", "house-right", \
-"overhead", or "none" when there is no direct sunlight (overcast, dusk, night), \
-"height": "low", "middle" or "high" (how high the sun is), "shadows": "hard", "soft" or "none" (how crisp the shadows \
-the house and things cast are)}}"""
+WALL_PROMPT_NAME = "deck-wall-v9"  # as the records name WALL_PROMPT; a change of its words takes a new name
+WALL_PROMPT = (HERE / "prompts" / f"{WALL_PROMPT_NAME}.txt").read_text()  # the file is the prompt, to the character
 
 
 # ---------------------------------------------------------------- analysis
@@ -141,6 +110,43 @@ def _focal_from(v1, v2, c) -> float | None:
 
 
 # ---------------------------------------------------------------- pixel lines
+
+
+INSIDE_CORNER_MAX_VP = 1.0  # of the picture's width from the corner: lines that meet farther off are as good as
+#                             parallel (the front of a garage beside the wall, a column), and tell nothing. Real
+#                             second walls met 0.13-0.62 widths off; the garage front's marks, 1.2-34 (12-09)
+
+
+def inside_corner(marks: dict, w: int, h: int) -> str | None:
+    """The end ("left" or "right") of the photo's wall where the other wall marked there (marks.side_wall) comes
+    forward, toward the camera -- an inside corner, a wing of the house, which no deck goes round; None when that
+    wall runs back from the corner (the house's outside corner), or when its lines do not say.
+    The wall's own lines say it: they meet at a vanishing point. Running back, the wall lies between the corner and
+    that point; coming forward, it lies on the corner's other side, its lines opening toward the camera. Read from
+    the picture alone, not from the solved camera (12-09: the back wall with a wing on its left, 11 readings of 11
+    inside; the house seen past its right corner, 25 of 25 outside)."""
+    side = marks.get("side_wall") or {}
+    base_raw = marks.get("base_line") or (marks.get("existing_deck") or {}).get("surface_line")
+    if side.get("end") not in ("left", "right") or not base_raw:
+        return None
+    try:
+        a, b = _segments([base_raw], w, h)[0]
+        lines = [(p, q) for p, q in _segments(side.get("lines"), w, h) if abs(q[0] - p[0]) > 0.3 * abs(q[1] - p[1])]
+    except Exception:  # noqa: BLE001 -- marks the model wrote oddly tell nothing
+        return None
+    if len(lines) < 2:  # its uprights meet nowhere near
+        return None
+    v = vanishing_point(lines)
+    if v is None or abs(v[2]) < 1e-12:
+        return None
+    left, right = (a, b) if a[0] <= b[0] else (b, a)
+    corner_x = (left if side["end"] == "left" else right)[0]
+    vp_x = v[0] / v[2]
+    wall_x = float(np.mean([[p[0], q[0]] for p, q in lines]))
+    beside = (wall_x - corner_x) * (1 if side["end"] == "right" else -1)  # > 0: off the wall, past that end
+    if abs(vp_x - corner_x) > INSIDE_CORNER_MAX_VP * w or beside <= 0:  # lines drawn on the wall itself say nothing
+        return None
+    return side["end"] if (vp_x - corner_x) * (wall_x - corner_x) < 0 else None
 
 
 def detect_lines(jpeg: bytes) -> np.ndarray:
@@ -408,6 +414,7 @@ def solve(marks: dict, w: int, h: int, detected: np.ndarray | None = None) -> di
         if not moved:
             step = [v / 2 for v in step]
     out = geometry(params)
+    out["inside_corner"] = inside_corner(marks, w, h)
     out.update({
         "fit_cost": _fit_cost(params, fams_used, w, h, DEFAULT_HFOV),
         "lines": {"along": len(along), "vertical": len(vertical), "side": len(side_lines)},
@@ -453,8 +460,12 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
         # the corner is beside the house, out of the picture or behind it -- the photo is the truth (the user, 11-27:
         # a deck round the right corner of a 24 ft wall, put on a 22 ft wall, had been pushed onto the wall whole,
         # its wing standing inside the house).
+        # wall["wraps"] (freestanding.notch_walls): the wall is one edge of an L's inner corner, so the end the deck
+        # runs past is the house's corner by the design itself -- where the reading calls that end of the photo's
+        # wall cut by the frame, the corner is taken at the cut and what lies past it is out of the picture.
         past = [(gap, side) for gap, side in ((from_left, "left"), (from_right, "right"))
-                if gap < -PAST_CORNER_FT and cam.get(f"{side}_end") == "corner"]
+                if gap < -PAST_CORNER_FT and (cam.get(f"{side}_end") == "corner" or wall.get("wraps"))
+                and side != cam.get("inside_corner")]  # a wing of the house stands there (inside_corner)
         if past:
             gap, side = min(past)
             left = from_left if side == "left" else photo_len - width - from_right
@@ -496,6 +507,17 @@ def place(deck: dict, cam: dict, wall: dict | None = None) -> dict:
     return {"x_ft": spots[best], "width_ft": width, "how": best}
 
 
+def _runs_past(deck: dict, wall: dict) -> list[str]:
+    """The ends ("left", "right") of its house wall the deck runs on past by the design (place's test)."""
+    from .describe import Frame
+
+    f = Frame(deck)
+    xs = [p[0] for p in f.points]
+    ends = sorted(f._x(p) - f.x0 for p in (wall["a"], wall["b"]))
+    gaps = {"left": -ends[0], "right": ends[1] - (max(xs) - min(xs))}
+    return [side for side, gap in gaps.items() if gap < -PAST_CORNER_FT]
+
+
 SIDE_WALL_BONUS = 2.0  # the photo shows the other wall at the corner the deck goes round
 SIDE_WALL_MIN_LINE = 200  # its longest marked line, in the marks' 0-1000 units: real side walls gave 255-321 (11-30);
 #                           ones the model made up out of a porch roof or an entry recess at most 126
@@ -507,7 +529,8 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
     """Which of the design's house walls the photo's wall is, for a deck on two or more of them (a deck round a
     corner can be photographed from either side; the canvas has no left or right shape to tell). Each wall with a run
     is tried as the photo's: the deck placed by it (place), then scored by the photo's evidence -- the other wall seen
-    at the corner the deck goes round (marks.side_wall, when its lines are long enough to be a wall), else the longest
+    at the corner the deck goes round (marks.side_wall, when its lines are long enough to be a wall and it runs back
+    from the corner: one that comes forward is a wing, inside_corner, and a deck past that end is ruled out), else the longest
     house wall, as before; how much of the deck the picture shows breaks ties; problems (fit_problems) rule a wall out.
     The photo wall's length is no evidence: the model often marks a section of the house (its entry), and a design
     wall twice as long flipped a placement the user had liked (11-30). Returns (the deck with that wall as its
@@ -525,7 +548,7 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
         d = {**deck, "main_edge": w["edge"]}
         pl = place(d, cam, w)
         score, why = 0.0, []
-        if side_wall_end and pl.get("past_corner") == side_wall_end:
+        if side_wall_end and pl.get("past_corner") == side_wall_end and side_wall_end != cam.get("inside_corner"):
             score += SIDE_WALL_BONUS
             why.append(f"side wall seen at its {side_wall_end} corner")
         share = in_frame(d, cam, pl)
@@ -533,6 +556,9 @@ def choose_wall(deck: dict, cam: dict, walls: list[dict], default: dict | None, 
         if default is not None and w["edge"] == default.get("edge"):
             score += MAIN_WALL_BONUS
         problems = fit_problems(d, cam, pl)
+        inside = cam.get("inside_corner")
+        if inside and inside in _runs_past(d, w):  # by the design it goes on past that end, where the wing stands
+            problems = problems + [f"the deck would run into the house's wing at the wall's {inside} end"]
         rows.append({"edge": w["edge"], "score": round(score, 3), "in_frame": round(share, 2), "how": pl["how"],
                      "why": why, "problems": problems, "_deck": d, "_placement": pl})
     best = max(rows, key=lambda r: (not r["problems"], r["score"]))
@@ -618,6 +644,44 @@ def fit_problems(deck: dict, cam: dict, placement: dict) -> list[str]:
     if share < (MIN_IN_FRAME_PAST_CORNER if placement.get("past_corner") or placement.get("past_frame") else MIN_IN_FRAME):
         problems.append(f"only {share:.0%} of the deck is in the picture")
     return problems
+
+
+def ground_camera(size, spec: dict) -> dict:
+    """The camera for a deck standing on open ground in a photo with no house wall to measure: built from numbers (the
+    ground's vanishing line, the camera's height above the ground, the field of view) and not solved from a wall's
+    lines. What the rest of this module calls the wall's frame is here a line on the ground through `spot`: x along
+    it, y up, z toward the camera's side; the deck's back edge lies on it, the deck reaching toward the camera
+    (place(deck, cam, None) centres the deck on the spot). No model is asked anything.
+    spec (tuning/freestanding.ground_spec makes one): {"hfov_deg", "horizon": [left, right] (the ground's vanishing
+    line: its height at the picture's left and right edges, per mille of the picture's height), "camera_height_ft"
+    (above that ground), "spot": [x, y] (per mille of the width and the height: where the middle of the deck's back
+    edge stands on the ground), "yaw_deg" (0: that edge runs across the view; > 0: the camera looks toward its right
+    end), "wall_length_ft" (the line's length), "camera_from" (where the line and the height come from)}.
+    Raises ValueError when the spot is not on the ground (it is above the vanishing line)."""
+    w, h = size
+    hfov = float(spec.get("hfov_deg") or DEFAULT_HFOV)
+    focal = w / 2 / math.tan(math.radians(hfov / 2))
+    yl, yr = (float(v) * h / 1000 for v in spec["horizon"])
+    roll = -math.degrees(math.atan2(yr - yl, w))  # _rotation: the eye-level line runs at slope -tan(roll) ...
+    pitch = math.degrees(math.atan((h / 2 - (yl + yr) / 2) * math.cos(math.radians(roll)) / focal))  # ... f tan(pitch) / cos(roll) above the centre
+    yaw = float(spec.get("yaw_deg") or 0.0)
+    height = float(spec.get("camera_height_ft") or CAMERA_FT)
+    length = float(spec.get("wall_length_ft") or 40.0)
+    rot = _rotation(yaw, pitch, roll)
+    sx, sy = float(spec["spot"][0]) * w / 1000, float(spec["spot"][1]) * h / 1000
+    ray = rot.T @ np.array([sx - w / 2, sy - h / 2, focal])
+    if ray[1] >= -1e-6:
+        raise ValueError("the deck's spot is not on the ground: it is above the ground's vanishing line")
+    spot = ray * (-height / ray[1])  # from the camera to the spot on the ground
+    return {
+        "size": [w, h], "focal_px": focal, "hfov_deg": hfov, "vfov_deg": math.degrees(2 * math.atan(h / 2 / focal)),
+        "yaw_deg": yaw, "pitch_deg": pitch, "roll_deg": roll,
+        "scale_from": f"the camera's height, from {spec.get('camera_from') or 'the numbers given'}",
+        "measured_on": "ground",
+        "camera_height_ft": height, "eye": [float(length / 2 - spot[0]), height, float(-spot[2])],
+        "rotation": rot.tolist(), "wall_length_ft": length, "left_end": None, "right_end": None, "doors": [],
+        "fit_cost": 0.0, "spot_distance_ft": float(math.hypot(spot[0], spot[2])), "ground_spec": spec,
+    }
 
 
 def deck_points(deck: dict, placement: dict):

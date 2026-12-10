@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import os
@@ -40,25 +41,35 @@ def _open(request: urllib.request.Request) -> dict:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as err:
-        body = err.read().decode(errors="replace")
+        try:
+            body = err.read().decode(errors="replace")
+        except (OSError, http.client.HTTPException):  # the connection dropped before the error's text came
+            body = ""
         try:
             message = json.loads(body)["error"]["message"]
         except Exception:
             message = body[:300]
         raise ProviderError(f"HTTP {err.code}: {message}") from err
-    except (urllib.error.URLError, TimeoutError) as err:
+    except (OSError, http.client.HTTPException) as err:
+        # URLError and TimeoutError, and a connection the other side drops mid-call, which urllib hands on as it is
+        # (ConnectionResetError, RemoteDisconnected, IncompleteRead): left uncaught, it ended the request in a bare 500
         raise ProviderError(f"network: {err}") from err
+    except ValueError as err:  # a reply that is not JSON: cut off before its end, or another server's page
+        raise ProviderError("network: the reply was not JSON") from err
 
 
-def gemini(model: str, parts: list[Part], photo_size: tuple[int, int]) -> tuple[bytes, str | None]:
-    image, text, reason = gemini_answer(model, parts, photo_size)
+def gemini(model: str, parts: list[Part], photo_size: tuple[int, int],
+           image_size: str | None = None) -> tuple[bytes, str | None]:
+    image, text, reason = gemini_answer(model, parts, photo_size, image_size)
     if image:
         return image, text
     raise ProviderError(f"no image ({reason}): {text}"[:400])
 
 
-def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int]) -> tuple[bytes | None, str | None, str]:
-    """The image (or None: some prompts let the model answer in words only), all the text, and the finish reason."""
+def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int],
+                  image_size: str | None = None) -> tuple[bytes | None, str | None, str]:
+    """The image (or None: some prompts let the model answer in words only), all the text, and the finish reason.
+    image_size ("2K"): the size asked of the model, for the calls whose answer is the picture itself."""
     target = photo_size[0] / photo_size[1]
     ratio = min(GEMINI_RATIOS, key=lambda r: abs(int(r.split(":")[0]) / int(r.split(":")[1]) - target))
     body = {
@@ -67,7 +78,8 @@ def gemini_answer(model: str, parts: list[Part], photo_size: tuple[int, int]) ->
             else {"inline_data": {"mime_type": _mime(p[1]), "data": base64.b64encode(p[1]).decode()}}
             for p in parts
         ]}],
-        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"aspectRatio": ratio}},
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"],
+                             "imageConfig": {"aspectRatio": ratio, **({"imageSize": image_size} if image_size else {})}},
     }
     request = urllib.request.Request(
         GEMINI_URL.format(model=model), data=json.dumps(body).encode(), method="POST",

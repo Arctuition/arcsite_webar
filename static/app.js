@@ -89,7 +89,9 @@ const STAIR_MIN_EDGE = 5.5;
 const STAIR_RUN = 10 / 12;
 const HEIGHTS = [2, 3, 4, 6];
 
-const state = { step: 1, shape: null, dims: {}, height: 3, stairEdge: null, model: null };
+// freestanding: no house, every edge open and railed. hotTub: a small tub in a corner; the server picks the corner
+// (app/deck.py hot_tub_place) and the plan shows it once the model is made.
+const state = { step: 1, shape: null, dims: {}, height: 3, stairEdge: null, freestanding: false, hotTub: false, model: null };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -209,6 +211,8 @@ const PLAN_STYLE = `<style>
   .house-fill{fill:var(--house)}
   .house{stroke:var(--wall);stroke-width:4;stroke-linecap:round}
   .house-label{fill:var(--label);font:600 10px -apple-system,sans-serif;letter-spacing:.08em}
+  .tub{fill:var(--accent);fill-opacity:.28;stroke:var(--ink);stroke-width:1.25}
+  .tub-label{fill:var(--ink);font:600 9px -apple-system,sans-serif}
   .stairs{fill:var(--bg);stroke:var(--ink);stroke-width:1.5}
   .tread{stroke:var(--ink);stroke-width:1;opacity:.5}
   .edge-on{stroke:var(--accent);stroke-width:4;stroke-linecap:round}
@@ -220,7 +224,8 @@ const PLAN_STYLE = `<style>
   .badge.pick{cursor:pointer}
 </style>`;
 
-function planSvg({ stairs = false, pick = false, standalone = false } = {}) {
+// tub: also the hot tub of the model just made (the review step's plan)
+function planSvg({ stairs = false, pick = false, standalone = false, tub = false } = {}) {
   const lay = layout();
   const edges = edgeInfo(lay);
   const stairEdge = stairs && state.stairEdge && edges.find((e) => e.label === state.stairEdge);
@@ -237,7 +242,7 @@ function planSvg({ stairs = false, pick = false, standalone = false } = {}) {
   const X = (x) => +(ox + x * s).toFixed(1), Y = (z) => +(oy + z * s).toFixed(1);
   const pts = (poly) => poly.map(([x, z]) => `${X(x)},${Y(z)}`).join(" ");
 
-  // House: a gray band behind the deck, plus the notch it sits in for L / U shapes
+  // House: a gray band behind the deck, plus the notch it sits in for L / U shapes; none for a freestanding deck
   const deckW = Math.max(...lay.pts.map((p) => p[0]));
   let house = `<rect class="house-fill" x="${X(0) - 12}" y="${Y(0) - houseBand}" width="${X(deckW) - X(0) + 24}" height="${houseBand}"/>`;
   let houseLabel = [(X(0) + X(deckW)) / 2, Y(0) - houseBand / 2 + 4];
@@ -251,6 +256,19 @@ function planSvg({ stairs = false, pick = false, standalone = false } = {}) {
     .filter((e) => !e.label)
     .map((e) => `<line class="house" x1="${X(e.a[0])}" y1="${Y(e.a[1])}" x2="${X(e.b[0])}" y2="${Y(e.b[1])}"/>`)
     .join("");
+  const houseSvg = state.freestanding ? ""
+    : `${house}<text class="house-label" x="${houseLabel[0]}" y="${houseLabel[1]}" text-anchor="middle">HOUSE</text>`;
+
+  // The hot tub where the server put it: deck.furniture is in feet from the footprint's centre, y toward the house
+  let tubSvg = "";
+  const piece = tub && state.model?.deck.furniture?.[0];
+  if (piece) {
+    const xs = lay.pts.map((p) => p[0]), zs = lay.pts.map((p) => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2 + piece.center[0];
+    const cz = (Math.min(...zs) + Math.max(...zs)) / 2 - piece.center[1];
+    tubSvg = `<rect class="tub" x="${X(cx - piece.width / 2)}" y="${Y(cz - piece.depth / 2)}" width="${(piece.width * s).toFixed(1)}" height="${(piece.depth * s).toFixed(1)}" rx="3"/>` +
+      `<text class="tub-label" x="${X(cx)}" y="${Y(cz) + 3}" text-anchor="middle">TUB</text>`;
+  }
 
   // Decking lines clipped to the deck
   const boards = [];
@@ -285,12 +303,11 @@ function planSvg({ stairs = false, pick = false, standalone = false } = {}) {
     ${PLAN_STYLE}
     ${standalone ? `<rect class="plan-bg" width="${W}" height="${H}"/>` : ""}
     <defs><clipPath id="${clipId}"><polygon points="${pts(lay.pts)}"/></clipPath></defs>
-    ${house}
-    <text class="house-label" x="${houseLabel[0]}" y="${houseLabel[1]}" text-anchor="middle">HOUSE</text>
+    ${houseSvg}
     ${stairsSvg}
     <polygon class="deck" points="${pts(lay.pts)}"/>
     <path class="boards" clip-path="url(#${clipId})" d="${boards.join("")}"/>
-    ${walls}${highlight}${badges}
+    ${tubSvg}${state.freestanding ? "" : walls}${highlight}${badges}
   </svg>`;
 }
 
@@ -371,11 +388,13 @@ function renderDesign() {
   for (const ctl of def.controls) {
     const el = document.createElement("div");
     el.className = "field";
+    const notch = ctl.house && state.freestanding; // with no house, its place is a notch in the deck
     const badges = ctl.house
-      ? `<span class="badge-chip house">⌂</span>`
+      ? (notch ? "" : `<span class="badge-chip house">⌂</span>`)
       : ctl.badges.map((b) => `<span class="badge-chip">${b}</span>`).join("");
+    const name = notch ? "Notch depth" : ctl.name;
     el.innerHTML = `
-      <div class="field-label">${badges}<span>${ctl.name}</span></div>
+      <div class="field-label">${badges}<span>${name}</span></div>
       <div class="stepper">
         <button type="button" aria-label="Decrease ${ctl.name}">−</button>
         <output>${state.dims[ctl.key]}′</output>
@@ -408,6 +427,24 @@ function renderDesign() {
     });
     heights.appendChild(b);
   });
+
+  // Two-way choices, drawn like the heights
+  const choice = (box, key, labels) => {
+    box.innerHTML = "";
+    labels.forEach((label, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.classList.toggle("selected", state[key] === !!i);
+      b.addEventListener("click", () => {
+        state[key] = !!i;
+        renderDesign();
+      });
+      box.appendChild(b);
+    });
+  };
+  choice($("#standing"), "freestanding", ["Against the house", "Freestanding"]);
+  choice($("#hot-tub"), "hotTub", ["None", "In a corner"]);
 }
 
 $("#to-stairs").addEventListener("click", () => go(3));
@@ -469,7 +506,10 @@ $("#to-review").addEventListener("click", async () => {
     const res = await fetch("/api/models", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ shape: state.shape, dims: state.dims, height_ft: state.height, stair_edge: state.stairEdge }),
+      body: JSON.stringify({
+        shape: state.shape, dims: state.dims, height_ft: state.height, stair_edge: state.stairEdge,
+        freestanding: state.freestanding, hot_tub: state.hotTub,
+      }),
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -495,7 +535,7 @@ function renderReview() {
   $("#ar-diag").hidden = true;
   $("#ar-3d").classList.remove("shown");
   if (isAndroid) $("#ar-viewer").src = new URL(state.model.glb_url, location.href).href;
-  $("#ar-thumb").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(planSvg({ stairs: true, standalone: true }));
+  $("#ar-thumb").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(planSvg({ stairs: true, standalone: true, tub: true }));
 }
 
 // Quick Look's options (allowsContentScaling=0: true scale) are set by ArcsiteQuickLook.buildUrl.
@@ -756,7 +796,7 @@ async function postJson(url, body, signal) {
 
 // The camera the photo was taken from, for this photo and this deck
 async function analyze(signal) {
-  const view = await postJson("/api/deck/analyze", { photo: await toBase64(photo.source.blob), deck: state.model.deck }, signal);
+  const view = await postJson("/api/deck/analyze", { photo: await toBase64(photo.source.blob), deck: state.model.deck, one_shot: false }, signal);
   if (!view.job || !view.camera) throw new Error("the server's analysis has no camera");
   return view;
 }

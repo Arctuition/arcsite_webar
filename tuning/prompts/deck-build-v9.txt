@@ -1,0 +1,15 @@
+You are putting a new deck into a real photo. You get six images.
+
+Image 1 is the photo of the property.
+
+Image 2 is THE ORIENTATION IMAGE. A design program drew the deck as the photo's camera sees it. It shows the correct direction of the deck for this photo: which way it faces, which side of it is toward the camera, which of its ends is on the left and which on the right, where its stair comes down, and roughly where in the frame it stands. Build the deck turned this way and seen from this side. Its exact size in image 2 is only a rough guess: do not copy the size from it.
+
+Images 3, 4 and 5 are REFERENCE ONLY. They show the same deck from high up (from the front, from the front left, from the front right) so that you can understand its shape and what is on it: its outline, the stair, the railing and whatever stands on it. Image 6 is REFERENCE ONLY too: a plan of the deck from above, with its measurements{house_in_plan}. Never use the viewpoint or the angle of images 3 to 6 in the result: the deck is seen as in image 2, from the photo's own camera, not from above.
+
+Return image 1 with this deck built in it.
+- Direction and viewpoint come from image 2: the same side toward the camera, the same left and right, the stair where image 2 has it. Do not turn or mirror the deck.
+- Size and exact position are yours to work out, so that the deck is the true size for this property. Use the plan's measurements against the photo: a door is about 6 ft 8 in tall and a single door about 3 ft wide. {place}
+- Use images 3 to 6 to get the deck itself right: its outline, the floor boards, the railing, the stair and what stands on it. What stands on the deck in the references stands on it in the result, each thing where the plan puts it. Add nothing to the deck and leave nothing out.
+- Same colours and materials as the deck images.
+- Make it belong to the photo: lit by the photo's light, casting its shadow on the ground and on the wall, its posts and the foot of the stair standing on the ground, the ground under and around it carrying on naturally. A part of the house that stands in front of the deck hides the deck behind it.
+- Keep everything else in the photo as it is: the house, its doors and windows, the yard, the trees, the sky. Same framing: no crop, no zoom. Add nothing else.

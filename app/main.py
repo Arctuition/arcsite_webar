@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, model_validator
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import deck_render, fence_api, photo
-from .deck import FT, build_deck, make_layout, canvas_deck
+from .deck import FT, build_deck, make_layout, canvas_deck, hot_tub_place
 from .gemini import GeminiError
 from .gltf import write_glb
 from .usdz import write_usdz
@@ -81,12 +81,17 @@ class ModelRequest(BaseModel):
     dims: dict[str, int]  # feet, keyed by edge label (plus "wall" for the U-shape house depth)
     height_ft: int = Field(ge=2, le=8)
     stair_edge: str | None = Field(default=None, pattern=r"^[A-Z]$")  # None: no stairs
+    freestanding: bool = False  # no house: every edge is open and railed (deck.make_layout)
+    hot_tub: bool = False  # a small tub in a corner of the deck (deck.hot_tub_place)
 
     @model_validator(mode="after")
     def check_layout(self):
-        layout = make_layout(self.shape, self.dims)  # ValueError -> 422
-        if self.stair_edge and (problem := layout.stair_problem(layout.edge_index(self.stair_edge))):
+        layout = make_layout(self.shape, self.dims, self.freestanding)  # ValueError -> 422
+        stair = layout.edge_index(self.stair_edge) if self.stair_edge else None
+        if stair is not None and (problem := layout.stair_problem(stair)):
             raise ValueError(f"{self.stair_edge}: {problem}")
+        if self.hot_tub and hot_tub_place(layout, stair) is None:
+            raise ValueError("no corner of this deck has room for a hot tub: make the deck larger or leave the tub out")
         return self
 
 
@@ -111,10 +116,10 @@ def create_model(req: ModelRequest, background: BackgroundTasks) -> ModelRespons
     glb_path = GENERATED_DIR / f"{model_id}.glb"
     meta_path = GENERATED_DIR / f"{model_id}.json"
 
+    layout = make_layout(req.shape, req.dims, req.freestanding)
+    stair = layout.edge_index(req.stair_edge) if req.stair_edge else None
     if not (out_path.exists() and glb_path.exists() and meta_path.exists()):
-        layout = make_layout(req.shape, req.dims)
-        stair = layout.edge_index(req.stair_edge) if req.stair_edge else None
-        model = build_deck(layout, req.height_ft * FT, stair)
+        model = build_deck(layout, req.height_ft * FT, stair, req.hot_tub)
         write_usdz(model, out_path)
         write_glb(model, glb_path)
         lo, hi = model.bounds()  # includes stairs and railing overhang
@@ -130,8 +135,7 @@ def create_model(req: ModelRequest, background: BackgroundTasks) -> ModelRespons
         glb_url=f"/models/{model_id}.glb",
         size_m=tuple(meta["size_m"]),
         bytes=out_path.stat().st_size,
-        deck=canvas_deck(make_layout(req.shape, req.dims), req.height_ft,
-                         make_layout(req.shape, req.dims).edge_index(req.stair_edge) if req.stair_edge else None),
+        deck=canvas_deck(layout, req.height_ft, stair, req.hot_tub),
     )
 
 
