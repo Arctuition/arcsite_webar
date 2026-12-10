@@ -34,6 +34,72 @@
 - `out/<run>/`（不提交）：每格一张图、`run.json`（prompt 原文、耗时、错误）和对比页 `index.html`。
 - 密钥只从环境变量 `OPENAI_API_KEY` / `GEMINI_API_KEY` 读，不打印。
 
+## 接口形状（2026-12-10，接入和移植以这一节为准）
+
+一句话：**同两个接口，两种流程，由 `analyze` 请求里的 `one_shot` 决定。** 不带 `one_shot`（或带 `false`）走两步流程，请求和返回与以前完全一样；带 `one_shot: true` 走一次出图流程。deck 页面（React，arcsite_x 的 `web/deck-ai-render-v9`，tag `v9-1210.1`）固定带 `true`；在它之前的页面都不带，所以**没带时必须走两步流程**，不能把一次出图当默认值，否则老页面出图会报错。服务端不认识 `one_shot` 时（多余字段被忽略、返回里没有 `views`），新页面会自动按两步流程画图。
+
+下面每个字段都有两种写法：webar 这里图片直接放在请求里（base64）；线上（cloudservice 的 deck photo 接口）图片先上传，请求里放 `file_key`。除此之外两边字段名、含义相同。“页面发的”一栏是 React 页面实际发出的字段，取自 `x_web_app/react_app/src/canvas/deck/aiRender/`。
+
+### analyze 请求
+
+| 含义 | webar `POST /api/deck/analyze` | 页面发给线上的 `analyze` |
+|---|---|---|
+| 照片 | `photo`（base64 JPEG） | `photo_key` |
+| deck 数据（引擎导出的 `DeckPhotoDeck.json`） | `deck` | `deck` |
+| 走哪个流程 | `one_shot`：bool，可不带 | `one_shot`：bool，可不带 |
+| 图纸 | 无 | `project_uuid`、`drawing_uuid` |
+
+### analyze 返回
+
+| 字段 | 两步流程（没带 `one_shot`） | 一次出图（`one_shot: true`） |
+|---|---|---|
+| `width`、`height`、`camera` | 照片的尺寸，照片的相机 | **引擎要画的那张图**的尺寸和相机：照片装不下 deck 时是扩大后的画幅，不是照片的尺寸 |
+| `light` | 有时有：照片里的太阳方向，画图时用它 | 相同 |
+| `bare_edges` | 有时有：贴房子的边，画图时这些边不画栏杆 | 相同 |
+| `wall` | 墙和贴法的说明 | 相同 |
+| `detail` | 有时有：特写相机 | **不返回** |
+| `views` | **不返回**（线上是 `null`） | `[{name, camera, width, height}]`，`name` 为 `front`、`left`、`right` |
+
+webar 另外返回 `job`（线上是 `id`，异步，用 `analysis` 轮询到 `done`）和 `seconds`。
+
+### 页面按 analyze 的返回画图
+
+| 图 | 两步流程 | 一次出图 |
+|---|---|---|
+| deck 单独一张 | 按 `camera`、`width` × `height` | 相同 |
+| deck 连地面一张 | 同一相机，显示地面 | **不画** |
+| 特写一张 | 有 `detail` 时按它画 | **不画** |
+| 高视角 | 无 | `views` 里每项按它自己的 `camera`、`width` × `height` 各画一张 |
+
+每张都是透明底 PNG，隐藏房子和地下部分，有 `light` 时用它的光，有 `bare_edges` 时这些边不画栏杆。一次出图的三张高视角少一张，render 就拒绝（webar 回 400）。
+
+### render 请求
+
+| 含义 | webar `POST /api/deck/render` | 页面发给线上的 `render` |
+|---|---|---|
+| 哪次分析 | `job` | `analysis_id` |
+| deck 单独一张 | `deck_png` | `deck_key` |
+| deck 连地面（只在两步流程，必带） | `ground_png` | `ground_key` |
+| 特写（只在两步流程，可不带） | `detail_png` | `detail_key` |
+| 高视角（只在一次出图，三张都要） | `views`：`{"front": base64, "left": …, "right": …}` | `views`：`{"front": file_key, "left": …, "right": …}` |
+| 风格 | `style` | `style` |
+| 图纸 | 无 | `project_uuid`、`drawing_uuid` |
+
+走哪个流程由那次分析决定，render 请求里不再带 `one_shot`：分析是一次出图的，render 必须带 `views`、不需要 `ground_png` 和 `detail_png`；分析是两步的，render 必须带 `ground_png`。
+
+### render 返回
+
+| 字段 | 两步流程 | 一次出图 |
+|---|---|---|
+| 效果图 | 和照片一样大 | 扩过图时是扩大后的画幅，比照片大 |
+| `prompt_version` | `p2e2`；独立 deck 站在空地上是 `p2e2g` | `deck-build-v9` |
+
+webar 把图放在 `image`（base64 JPEG）里直接返回，另有 `width`、`height`、`seconds`、`model`、`prompt`；线上是异步的，用 `rendering` 轮询。
+
+### 验证到哪一步
+
+2026-12-10 在 React 页面里连本地 webar，带 `one_shot: true` 和不带各出过一张图，请求的字段就是上面两列 webar 的写法。页面发给线上的那一列只有单元测试，还没有对着支持一次出图的线上后端跑过。
+
 ## 两步版接口（`app/deck_render.py`）
 
 画布分两步调（接口沿用后端的 analyze / render 两个名字；原来的一步版接口已删，一步版只留在上面的 `tuning.run` 里做实验）：
