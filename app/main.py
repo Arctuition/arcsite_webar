@@ -6,6 +6,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import mimetypes
 import os
 import platform
 import re
@@ -42,6 +43,7 @@ GENERATED_DIR = ROOT / "generated"
 GEOMETRY_VERSION = 7  # bump to invalidate cached models after geometry changes
 
 USDZ_MEDIA_TYPE = "model/vnd.usdz+zip"
+mimetypes.add_type(USDZ_MEDIA_TYPE, ".usdz")  # USDZ under /static too, so Safari opens it in AR Quick Look
 GLB_MEDIA_TYPE = "model/gltf-binary"
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 # AR troubleshooting: what the page reports after AR Preview, and every model download (Scene

@@ -3,6 +3,12 @@
 The USDZ follows Apple's baseball glove sample (Quick Look gallery, glove_baseball_mtl_variant.usdz): the default
 prim has a "Material" variant set, and each variant binds the meshes to that variant's material. AR Quick Look shows
 the variants in its menu and switches between them in place. Its default selection is the finish chosen on the page.
+
+Beside it a "Height" variant set (first, so the menu lists it first) scales the geometry vertically from the ground to
+each height: the model's heights are all one vertical stretch of the same parts, so this is exactly the fence built
+at that height, at no cost in file size. The scale is authored only inside the variants (a value outside them would
+be stronger and win). Quick Look's menu skips options whose names start with a digit, hence HEIGHT_NAMES, and it
+ignores visibility switched by a variant, so heights can't be separate meshes shown in turn.
 """
 
 from __future__ import annotations
@@ -15,11 +21,12 @@ from pathlib import Path
 import numpy as np
 from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade, UsdUtils, Vt
 
-from .fence import FINISHES, FenceModel, finish_textures
+from .fence import FINISHES, HEIGHT_NAMES, FenceModel, finish_textures
 from .gltf import ARRAY_BUFFER, CHUNK_BIN, CHUNK_JSON, ELEMENT_ARRAY_BUFFER, FLOAT, GLB_MAGIC, GLB_VERSION, UNSIGNED_INT
 from .usdz import _srgb_to_linear
 
 VARIANT_SET = "Material"  # the name Apple's sample uses
+HEIGHT_SET = "Height"
 
 
 def _texture(stage, mat_path: str, name: str, file: str, st_reader, color_space: str, out: str, out_type,
@@ -108,10 +115,18 @@ def write_fence_usdz(model: FenceModel, out_path: Path, default_finish: str) -> 
             "horizontal")
 
         materials = {f: _define_material(stage, f"/Fence/Materials/{f}", f, tex_dir) for f in model.finishes}
-        UsdGeom.Scope.Define(stage, "/Fence/Geom")
+        geom = UsdGeom.Xform.Define(stage, "/Fence/Geom")
         meshes = [_define_mesh(stage, f"/Fence/Geom/{name}", mesh) for name, mesh in model.parts.items()]
         for mesh in meshes:
             UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim())
+
+        heights = prim.GetVariantSets().AddVariantSet(HEIGHT_SET)
+        for height_ft, name in HEIGHT_NAMES.items():
+            heights.AddVariant(name)
+            heights.SetVariantSelection(name)
+            with heights.GetVariantEditContext():
+                geom.AddScaleOp().Set(Gf.Vec3f(1.0, height_ft / model.height_ft, 1.0))
+        heights.SetVariantSelection(HEIGHT_NAMES[round(model.height_ft)])
 
         variants = prim.GetVariantSets().AddVariantSet(VARIANT_SET)
         for finish in model.finishes:

@@ -6,9 +6,9 @@ post, narrowed a little to divide the run evenly; and a post that takes the pane
 ARFenceSceneBuilder does: it stands a little above the panels). Panels run post centre to post centre.
 
 A fence is one section (the smallest unit: a panel between two posts, to judge the look up close) or the whole fence around a rectangular
-yard. Each fence type comes in several finishes; the USDZ carries them all as a "Material" variant set, which AR
-Quick Look offers in its own menu (like Apple's baseball glove sample), and each finish gets a GLB of its own for
-<model-viewer> and Scene Viewer, which have no such menu.
+yard. Each fence type comes in several finishes; the USDZ carries them all as a "Material" variant set, and every
+height as a "Height" variant set beside it, which AR Quick Look offers in its own menu (like Apple's baseball glove
+sample), and each finish gets a GLB of its own for <model-viewer> and Scene Viewer, which have no such menu.
 """
 
 from __future__ import annotations
@@ -28,6 +28,10 @@ ASSETS = Path(__file__).resolve().parent.parent / "assets" / "fence"
 PANEL_WIDTH_FT = 6  # the panels' own width; a run gets as many panels as it needs to keep them at most this wide
 SECTION_PANELS = 1  # a section: the smallest unit, one panel between two posts
 HEIGHTS_FT = (4, 5, 6, 8)
+# Height variant names in the USDZ, shown under "Height" in AR Quick Look's menu. Quick Look leaves out options whose
+# names start with a digit ("4ft"), and USD keeps a variant set's options in alphabetical order, so the names start
+# with a letter and sort by height (one-digit heights only).
+HEIGHT_NAMES = {4: "H4ft", 5: "H5ft", 6: "H6ft", 8: "H8ft"}
 TEXTURE_SIZE = 1024
 
 
@@ -208,6 +212,7 @@ class FenceModel:
     posts: int
     length_ft: float  # fence along all runs
     runs: list[tuple[tuple[float, float], tuple[float, float]]] = field(default_factory=list)  # plan (x, z), feet
+    height_ft: float = 6.0  # every part is stretched vertically, from the ground, to this height
 
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
         pts = np.concatenate([m.positions for m in self.parts.values()])
@@ -253,4 +258,4 @@ def build_fence(fence_type: str, layout: str, width_ft: float, depth_ft: float, 
 
     length_ft = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in runs)
     return FenceModel({"panel": Mesh.concat(panels), "post": Mesh.concat(posts)}, kind.finishes,
-                      len(panels), len(posts), length_ft, runs)
+                      len(panels), len(posts), length_ft, runs, height_ft)

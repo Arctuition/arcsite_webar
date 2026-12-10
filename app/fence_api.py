@@ -21,7 +21,7 @@ from .fence import FINISHES, HEIGHTS_FT, build_fence
 from .fence_export import write_fence_glb, write_fence_usdz
 
 GENERATED_DIR = Path(__file__).resolve().parent.parent / "generated" / "fence"
-FENCE_VERSION = 4  # bump to invalidate cached models after geometry or material changes
+FENCE_VERSION = 6  # bump to invalidate cached models after geometry or material changes
 MEDIA_TYPES = {"usdz": "model/vnd.usdz+zip", "glb": "model/gltf-binary"}
 
 router = APIRouter()
