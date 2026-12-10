@@ -92,7 +92,7 @@ webar 另外返回 `job`（线上是 `id`，异步，用 `analysis` 轮询到 `d
 | 字段 | 两步流程 | 一次出图 |
 |---|---|---|
 | 效果图 | 和照片一样大 | 扩过图时是扩大后的画幅，比照片大 |
-| `prompt_version` | `p2e2`；独立 deck 站在空地上是 `p2e2g` | `deck-build-v9` |
+| `prompt_version` | `p2e2`；独立 deck 站在空地上是 `p2e2g` | `deck-build-v10` |
 
 webar 把图放在 `image`（base64 JPEG）里直接返回，另有 `width`、`height`、`seconds`、`model`、`prompt`；线上是异步的，用 `rendering` 轮询。
 
@@ -180,7 +180,7 @@ L 形绕墙角（2026-12-09）：贴墙这一支里，轮廓恰好有一个内�
    - **扩图**（`widen.fill`，`gemini-nano-banana-3`，2K，一次生图）：照片按新相机放进更大的画布（后退时按地面和墙面两个平面投影），灰色部分由模型补，提示词要求照片原样不动、补的景物和照片连续。返回后用特征点核对照片还在原位（缩放差 < 1.5%、转角 < 0.5°、位移 < 画幅宽 0.6%），通过就把照片像素贴回去；不通过重试一次，仍不通过或模型出错就放弃扩图，用原照片继续（`wall.json` 的 `one_shot.not_widened` 记原因）。
    - 返回的 `width`、`height`、`camera` 是引擎要画的那张图：以相机光轴为中心、装得下新画幅的对称画幅，长边不超过 2048（引擎上限，超过时按比例缩小）。服务端收到后自己放大、裁出新画幅。另外多返回 `views`：`[{name, camera, width, height}]`，现在是 `front`、`left`、`right` 三张高视角（绕 deck 中心，以照片相机的方位为基准 0°、±50°，仰角 28°）。不再返回 `detail`。`light`、`bare_edges` 不变。
    - 站在空地上的独立 deck 不扩图（它的相机不是按墙解的），其余相同。
-2. **render** `{job, deck_png, views: {front, left, right}, style}`：不需要 `ground_png`、`detail_png`。服务端把 `deck_png` 裁到新画幅、垫浅灰底作为“朝向图”，三张高视角图裁到 deck，再用 deck 数据画一张平面图（`oneshot.plan_png`：选中的贴房边在上、院子在下，带各边尺寸、楼梯、栏杆、家具、房子位置），连同（扩过的）照片一共六张图，一次调用 `gemini-nano-banana-3`（`tuning/oneshot.py`，提示词 `deck-build-v9`）。提示词里朝向图只规定朝向和大致位置，大小和确切位置由模型按平面图尺寸对照照片里的门来定；其余四张只作参考。返回图的尺寸是扩图后的画幅，比原照片大；`widened` 说明有没有扩。缺 `views` 回 400。
+2. **render** `{job, deck_png, views: {front, left, right}, style}`：不需要 `ground_png`、`detail_png`。服务端把 `deck_png` 裁到新画幅、垫浅灰底作为“朝向图”，三张高视角图裁到 deck，再用 deck 数据画一张平面图（`oneshot.plan_png`：选中的贴房边在上、院子在下，带各边尺寸、楼梯、栏杆、家具、房子位置），连同（扩过的）照片一共六张图，一次调用 `gemini-nano-banana-3`（`tuning/oneshot.py`，提示词 `deck-build-v10`）。提示词里朝向图只规定朝向和大致位置，大小和确切位置由模型按平面图尺寸对照照片里的门来定；其余四张只作参考。返回图的尺寸是扩图后的画幅，比原照片大；`widened` 说明有没有扩。缺 `views` 回 400。
 3. 和 p2 流程的不同，接入前要知道：deck 是模型画的，不是引擎的像素，细节和大小没有保证；出图那次模型整张重出，照片其余部分不再逐像素保留；墙角在画面外时，分析把照片边缘当墙角，扩图会把墙角画在那里。
 4. 记录：`out/live/<时间>-p2/` 里多 `wide.jpg`（扩图结果）、`wide-canvas.jpg`（给模型的画布）、`deck-view.jpg`、`view-*.jpg`、`plan.png`；`meta.json` 的 `flow` 是 `one-shot`。
 5. 实验和离线测试在 arcsite_x 的 `output/deck-ai-nohouse-1206/expand-1209/`（`PLAN-v10.md`、`test_one_shot.py`）。六张测试照片各跑过一次；独立 deck、只贴一面墙的普通 deck 没有用这个流程跑过真模型。
@@ -192,6 +192,7 @@ L 形绕墙角（2026-12-09）：贴墙这一支里，轮廓恰好有一个内�
    | `deck-wall-v9` | 标墙，解相机用 | 文字 | `tuning/prompts/deck-wall-v9.txt`（`camera.WALL_PROMPT` 读它） | `wall.json` 的 `prompts.wall` |
    | `deck-clear-v9` | 判断照片里有没有旧 deck 并去掉 | 生图 | `tuning/prompts/deck-clear-v9.txt`（`pipeline2.DETECT_CLEAN_PROMPT`） | `wall.json` 的 `prompts.clear` |
    | `deck-expand-v9` | 扩图 | 生图 | `tuning/prompts/deck-expand-v9.txt`（`widen.PROMPT`） | `wall.json` 的 `one_shot.prompt_version` |
-   | `deck-build-v9` | 一次出图；按贴墙方式有三种措辞，共用这个名字，`meta.json` 的 `prompt_place` 记是哪一种（`corner` / `wall` / `ground`） | 生图 | `tuning/prompts/deck-build-v9.txt`（`oneshot.PROMPT`，其中 `{place}`、`{house_in_plan}` 由 `oneshot.PLACE` 填） | render 返回的 `prompt_version`、`meta.json` |
+   | `deck-build-v10` | 一次出图；按贴墙方式有三种措辞，共用这个名字，`meta.json` 的 `prompt_place` 记是哪一种（`corner` / `wall` / `ground`） | 生图 | `tuning/prompts/deck-build-v10.txt`（`oneshot.PROMPT`，其中 `{place}`、`{house_in_plan}` 由 `oneshot.PLACE` 填，三处和栏杆有关的占位由 `oneshot.prompt` 按 deck 有没有栏杆填） | render 返回的 `prompt_version`、`meta.json` |
 
    p2 流程的 `p2e2`、`p2e2g` 没有改名。
+7. **没有栏杆的 deck 不提栏杆**（12-10，`deck-build-v10`）：`deck-build-v9` 的文字不管 deck 有没有栏杆都把“the railing”列为 deck 的一部分，平面图底部固定写着“thick black line = railing”，贴房子的边上还标“no railing”；一个没画栏杆的 L 形 deck（高 2 ft）出图时模型沿外边加了一圈栏杆。现在 deck 没有栏杆时（`oneshot.railed_edges` 为空），提示词去掉这两处“the railing”并加一句这个 deck 没有栏杆、任何边都不要画，平面图不画图例、不标“no railing”；有栏杆的 deck，提示词和平面图与 v9 逐字相同。

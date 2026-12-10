@@ -35,7 +35,7 @@ PLACE = {
     "ground": ("The deck stands by itself on the open ground, clear of the buildings, trees and fences, and its floor "
                "at the plan's height above the ground."),
 }
-PROMPT_NAME = "deck-build-v9"  # as the answers and the records name PROMPT, whichever PLACE it carries
+PROMPT_NAME = "deck-build-v10"  # as the answers and the records name PROMPT, whichever PLACE it carries
 PROMPT = (Path(__file__).resolve().parent / "prompts" / f"{PROMPT_NAME}.txt").read_text()  # the file is the prompt, to the character
 
 
@@ -50,9 +50,27 @@ def kind(deck: dict, ground: bool) -> str:
     return "ground" if ground else "corner" if len(house_edges(deck)) >= 2 else "wall"
 
 
+def railed_edges(deck: dict, house: list[int] | None = None) -> set[int]:
+    """The edges the deck has a railing along: those the design names, but for the ones against the house (`house`:
+    those edges when they are not house_edges')."""
+    railed = set()
+    for r in deck.get("railing") or []:
+        railed |= set(r.get("edges") or [])
+    return railed - set(house_edges(deck) if house is None else house)
+
+
+NO_RAILING = (" This deck has NO railing: all of its edges are open. Draw no railing, guard rail, railing posts, balusters, "
+              "glass panels or cables along any edge of it.")
+
+
 def prompt(deck: dict, ground: bool = False) -> str:
+    """The prompt for this deck. A railing is named only for a deck that has one: named for one that has none, the
+    model drew one round it (12-10)."""
     k = kind(deck, ground)
-    return PROMPT.format(place=PLACE[k], house_in_plan="" if k == "ground" else " and where the house stands against it")
+    railed = bool(railed_edges(deck))
+    return PROMPT.format(place=PLACE[k], house_in_plan="" if k == "ground" else " and where the house stands against it",
+                         railing_seen=", the railing" if railed else "",
+                         railing_part=" the railing," if railed else "", no_railing="" if railed else NO_RAILING)
 
 
 def view_cameras(deck: dict, engine: dict) -> list[dict]:
@@ -193,10 +211,7 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
             d.text(((q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2), "HOUSE", font=big, fill=red, anchor="mm")
     d.polygon(pts, fill=(214, 186, 150))
     d.line(pts + [pts[0]], fill=(60, 50, 40), width=3)
-    railed = set()
-    for r in deck.get("railing") or []:
-        railed |= set(r.get("edges") or [])
-    railed -= set(house)
+    railed = railed_edges(deck, house)  # a plan of a deck with none says nothing of a railing
     stairs = {}
     for st in deck.get("stairs") or []:
         stairs.setdefault(st["edge"], []).append(st)
@@ -214,7 +229,7 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
         side_anchor = "lm" if nx > 0 else "rm"
         if i in house:
             d.line([pa, pb], fill=(200, 60, 50), width=12)
-            d.text((mx, my + ny * 40) if horiz else (mx + nx * 16, my), f"HOUSE SIDE {_ft(ln_ft)}\nno railing",
+            d.text((mx, my + ny * 40) if horiz else (mx + nx * 16, my), f"HOUSE SIDE {_ft(ln_ft)}" + ("\nno railing" if railed else ""),
                    font=small, fill=red, anchor="mm" if horiz else side_anchor, align="center")
             continue
         gaps = sorted((st["from"] * s, (st["from"] + st["width"]) * s) for st in stairs.get(i, []))
@@ -256,7 +271,8 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
     d.text((im.width / 2, 60), f"DECK PLAN, seen from above. Floor {_ft(float(deck['height_in']) / 12)} above the ground.",
            font=big, fill=(20, 20, 20), anchor="mm")
     d.text((im.width / 2, im.height - 90), "YARD (the camera's side)", font=big, fill=(60, 110, 60), anchor="mm")
-    d.text((im.width / 2, im.height - 40), "thick black line = railing", font=mid, fill=(20, 20, 20), anchor="mm")
+    if railed:
+        d.text((im.width / 2, im.height - 40), "thick black line = railing", font=mid, fill=(20, 20, 20), anchor="mm")
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return buf.getvalue()
