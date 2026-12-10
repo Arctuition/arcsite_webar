@@ -9,7 +9,7 @@ tuning/freestanding.py in arcsite_webar. Nothing here calls a model or a server.
   ground_spec(deck, size, readings)  the numbers camera.ground_camera builds the camera from, the deck's spot included
   lights(readings)                 the readings' sunlight in camera.SUN_SIDES' words
 
-A "reading" is one answer to the scene prompt (tuning/prompts/scene.txt): a dict with house, ground, edge_line, light ...
+A "reading" is one answer to the scene prompt (tuning/prompts/deck-scene-v9.txt): a dict with house, ground, edge_line, light ...
 Marks are [y, x] in 0-1000 of the picture's height and width, as in the wall prompt.
 """
 import math

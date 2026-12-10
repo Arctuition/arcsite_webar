@@ -93,7 +93,7 @@ webar 自己的页面（`static/app.js` 第 5 步 Show in Photo）也走这套�
 
 画布发来的 deck 没有任何贴房边（`ledger` 和 `house` 都空：图纸里没画墙，或 deck 离墙超过 12 in）时，以前在调模型之前就回 400（`the deck has no edge against the house`）。现在分三支（`app/deck_render.py` 的 `_free_p2`，规则都在 `tuning/freestanding.py`）：
 
-1. 服务端先选一条“后边线”当作贴房边（`freestanding.back_edge`：台阶对面的那条外边；没有台阶取最长的外边），再把照片读一轮（`prompts/scene.txt`，文字模型，同时读 `SCENE_READINGS` = 3 次）：照片里是什么（`house`：main / edge / other / none）、空地在哪、有没有围栏、光从哪边来。
+1. 服务端先选一条“后边线”当作贴房边（`freestanding.back_edge`：台阶对面的那条外边；没有台阶取最长的外边），再把照片读一轮（`prompts/deck-scene-v9.txt`，文字模型，同时读 `SCENE_READINGS` = 3 次）：照片里是什么（`house`：main / edge / other / none）、空地在哪、有没有围栏、光从哪边来。
 2. **照片里有能贴 deck 的自家外墙**（多数读数答 `main`）：之后和贴墙画的 deck 完全一样（标墙、解相机、沿墙居中）。墙流程回 422（找不到墙脚线、deck 放不下）时，改回 `CANNOT_ATTACH` 那句给用户看的话。墙流程回 502（标墙时模型一次都没答上来）时原样返回，不说挂不上：12-07 之前这种情况也回 422，用户会被告知换照片或把墙画上，照做也没用。
 3. **没有**（`edge` / `other` / `none`）：deck 独立放在空地上，不标墙，也不问图像模型照片里有没有旧 deck。相机：三次读数里至少两次标出了可用的围栏、且彼此接近（中间那次 30‰ 以内有另一次）就用围栏算（围栏当尺子：围栏每一端，视平线在围栏脚上方“相机高 ÷ 围栏高 × 围栏在画面里的高度”处），否则用默认相机（水平、5 ft、63°）。deck 正对相机，后边线朝远处，左右放在空地中间（限制在画面宽度的 35%–65%），远近让前沿占画面宽度的 60%；后边线离围栏脚至少 3 ft、不超出空地远端，前沿（含台阶）不出画面底边；放不下回 422（`NO_OPEN_GROUND`）。出图用 `prompts/p2e2g.txt`：p2e2 改了 3 处措辞，不提房子；“地下部分不画”那句原样保留。
 
@@ -114,7 +114,18 @@ L 形绕墙角（2026-12-09）：贴墙这一支里，轮廓恰好有一个内�
    - **扩图**（`widen.fill`，`gemini-nano-banana-3`，2K，一次生图）：照片按新相机放进更大的画布（后退时按地面和墙面两个平面投影），灰色部分由模型补，提示词要求照片原样不动、补的景物和照片连续。返回后用特征点核对照片还在原位（缩放差 < 1.5%、转角 < 0.5°、位移 < 画幅宽 0.6%），通过就把照片像素贴回去；不通过重试一次，仍不通过或模型出错就放弃扩图，用原照片继续（`wall.json` 的 `one_shot.not_widened` 记原因）。
    - 返回的 `width`、`height`、`camera` 是引擎要画的那张图：以相机光轴为中心、装得下新画幅的对称画幅，长边不超过 2048（引擎上限，超过时按比例缩小）。服务端收到后自己放大、裁出新画幅。另外多返回 `views`：`[{name, camera, width, height}]`，现在是 `front`、`left`、`right` 三张高视角（绕 deck 中心，以照片相机的方位为基准 0°、±50°，仰角 28°）。不再返回 `detail`。`light`、`bare_edges` 不变。
    - 站在空地上的独立 deck 不扩图（它的相机不是按墙解的），其余相同。
-2. **render** `{job, deck_png, views: {front, left, right}, style}`：不需要 `ground_png`、`detail_png`。服务端把 `deck_png` 裁到新画幅、垫浅灰底作为“朝向图”，三张高视角图裁到 deck，再用 deck 数据画一张平面图（`oneshot.plan_png`：选中的贴房边在上、院子在下，带各边尺寸、楼梯、栏杆、家具、房子位置），连同（扩过的）照片一共六张图，一次调用 `gemini-nano-banana-3`（`tuning/oneshot.py`，提示词版本 `one1`）。提示词里朝向图只规定朝向和大致位置，大小和确切位置由模型按平面图尺寸对照照片里的门来定；其余四张只作参考。返回图的尺寸是扩图后的画幅，比原照片大；`widened` 说明有没有扩。缺 `views` 回 400。
+2. **render** `{job, deck_png, views: {front, left, right}, style}`：不需要 `ground_png`、`detail_png`。服务端把 `deck_png` 裁到新画幅、垫浅灰底作为“朝向图”，三张高视角图裁到 deck，再用 deck 数据画一张平面图（`oneshot.plan_png`：选中的贴房边在上、院子在下，带各边尺寸、楼梯、栏杆、家具、房子位置），连同（扩过的）照片一共六张图，一次调用 `gemini-nano-banana-3`（`tuning/oneshot.py`，提示词 `deck-build-v9`）。提示词里朝向图只规定朝向和大致位置，大小和确切位置由模型按平面图尺寸对照照片里的门来定；其余四张只作参考。返回图的尺寸是扩图后的画幅，比原照片大；`widened` 说明有没有扩。缺 `views` 回 400。
 3. 和 p2 流程的不同，接入前要知道：deck 是模型画的，不是引擎的像素，细节和大小没有保证；出图那次模型整张重出，照片其余部分不再逐像素保留；墙角在画面外时，分析把照片边缘当墙角，扩图会把墙角画在那里。
 4. 记录：`out/live/<时间>-p2/` 里多 `wide.jpg`（扩图结果）、`wide-canvas.jpg`（给模型的画布）、`deck-view.jpg`、`view-*.jpg`、`plan.png`；`meta.json` 的 `flow` 是 `one-shot`。
 5. 实验和离线测试在 arcsite_x 的 `output/deck-ai-nohouse-1206/expand-1209/`（`PLAN-v10.md`、`test_one_shot.py`）。六张测试照片各跑过一次；独立 deck、只贴一面墙的普通 deck 没有用这个流程跑过真模型。
+6. 提示词的名字（12-10 起，每个提示词是 `tuning/prompts/` 下的同名 `.txt` 文件，文件内容就是发给模型的文字；记录和接口返回里都用这些名字；文字改了就换名字、另存一个文件）：
+
+   | 名字 | 用途 | 模型 | 在哪 | 记在哪 |
+   |---|---|---|---|---|
+   | `deck-scene-v9` | 读场景：有没有房子、能不能贴墙（只有没画贴房边的 deck 才读） | 文字 | `tuning/prompts/deck-scene-v9.txt` | `scene.json` 的 `prompt_version` |
+   | `deck-wall-v9` | 标墙，解相机用 | 文字 | `tuning/prompts/deck-wall-v9.txt`（`camera.WALL_PROMPT` 读它） | `wall.json` 的 `prompts.wall` |
+   | `deck-clear-v9` | 判断照片里有没有旧 deck 并去掉 | 生图 | `tuning/prompts/deck-clear-v9.txt`（`pipeline2.DETECT_CLEAN_PROMPT`） | `wall.json` 的 `prompts.clear` |
+   | `deck-expand-v9` | 扩图 | 生图 | `tuning/prompts/deck-expand-v9.txt`（`widen.PROMPT`） | `wall.json` 的 `one_shot.prompt_version` |
+   | `deck-build-v9` | 一次出图；按贴墙方式有三种措辞，共用这个名字，`meta.json` 的 `prompt_place` 记是哪一种（`corner` / `wall` / `ground`） | 生图 | `tuning/prompts/deck-build-v9.txt`（`oneshot.PROMPT`，其中 `{place}`、`{house_in_plan}` 由 `oneshot.PLACE` 填） | render 返回的 `prompt_version`、`meta.json` |
+
+   p2 流程的 `p2e2`、`p2e2g` 没有改名。

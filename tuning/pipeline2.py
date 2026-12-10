@@ -26,23 +26,8 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / "out" / "p2"
 MODEL = "gemini-3.1-flash-image"
 
-DETECT_CLEAN_PROMPT = """\
-Look at this photo of a house. Is there a deck, patio, porch platform, raised terrace or paved sitting area built \
-against the house (with its floor, stairs, railings, posts or skirting)? A plain path, a single doorstep or a lawn \
-does not count.
-
-If there is one: edit the photo to remove it, with all of its floor, stairs, railings, posts, skirting and the \
-furniture and pots standing on it. Where it was, show the bare foot of the house wall and the ground in front of it as \
-lawn, matching the rest of the yard. The ground stays at its real height: where the floor was above the ground, the \
-wall's siding and foundation now run down below the door to the ground, and the door stays high in the wall, with no \
-steps. Keep everything else exactly as it is: the same camera, framing and aspect ratio, the same house with its walls, \
-doors (each exactly where it is, at the same height), windows, roof and colours, the same trees, fence, sky and light. \
-Do not add anything.
-
-If there is none: output the photo unchanged.
-
-Begin your text answer with one word, DECK if you removed one or NONE if there was none, then one short sentence \
-saying what it was."""
+DETECT_CLEAN_PROMPT_NAME = "deck-clear-v9"  # as the records name DETECT_CLEAN_PROMPT
+DETECT_CLEAN_PROMPT = (HERE / "prompts" / f"{DETECT_CLEAN_PROMPT_NAME}.txt").read_text()  # the file is the prompt, to the character
 
 
 def _verdict(text: str | None) -> str | None:

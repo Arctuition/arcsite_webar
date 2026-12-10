@@ -34,13 +34,8 @@ SAME_FRAME = 0.02  # a frame this little larger than the photo is the photo: not
 GREY = (128, 128, 128)
 RATIOS = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)]  # providers.GEMINI_RATIOS
 ALIGNED = {"scale": 0.015, "turn_deg": 0.5, "shift": 0.006, "inliers": 40}  # the answer against its canvas
-PROMPT = (
-    "This photo sits inside a larger frame. The flat grey around it is what the camera did not capture. Fill the grey "
-    "so the whole frame is one photo, carrying on the lawn, sky, trees, fences and buildings that run into it. Keep the "
-    "photo itself exactly as it is and where it is. What you add must carry on from the photo with no break: where the "
-    "photo's sky meets the new sky, the new sky has the same colour, the same brightness and the same clouds or haze "
-    "as the photo's sky right there, and it changes only gradually farther away; the same holds for the light, the "
-    "weather, the season, the grass and the trees. Nobody should be able to see where the photo ends. Add nothing new.")
+PROMPT_NAME = "deck-expand-v9"  # as the records name PROMPT
+PROMPT = (camera.HERE / "prompts" / f"{PROMPT_NAME}.txt").read_text()  # the file is the prompt, to the character
 
 
 class NotAligned(RuntimeError):
@@ -268,5 +263,5 @@ def widen(photo: bytes, deck: dict, cam: dict, placement: dict, wall: bool = Tru
         last = fit(answer, cv, known)
         if last["aligned"]:
             return {**fr, "photo": restore(answer, cv, known), "canvas": cv, "known": known, "fit": last,
-                    "tries": n + 1, "model": model}
+                    "tries": n + 1, "model": model, "prompt_version": PROMPT_NAME}
     raise NotAligned(f"the wider picture moved the photo: {last}")

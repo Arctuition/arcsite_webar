@@ -104,7 +104,8 @@ ONE_SHOT = os.environ.get("DECK_ONE_SHOT", "1") != "0"  # the flow of 12-09, on 
 #                    wider when it does not hold the deck (tuning/widen.py), then the image model builds the deck
 #                    into it in one call from the 3D view's pictures of it (tuning/oneshot.py); the client must draw
 #                    analyze's "views" too. A request's one_shot, true or false, says so for its own job
-ONE_PROMPT = "one1"  # tuning/oneshot.py's prompt, as the answers name it
+ONE_PROMPT = oneshot.PROMPT_NAME  # tuning/oneshot.py's prompt, as the answers name it
+SCENE_PROMPT_NAME = "deck-scene-v9"  # tuning/prompts/deck-scene-v9.txt, as the records name it
 JOB_TTL_S = 30 * 60
 PROMPT_NAME = re.compile(r"[\w-]+")
 
@@ -416,8 +417,8 @@ def _no_house_edge(deck: dict) -> bool:
 
 def _read_scene(photo: bytes) -> dict:
     """What the photo is of, for a deck sent with no edge on a house wall: SCENE_READINGS answers to the scene prompt
-    (tuning/prompts/scene.txt), made at once; all asked once more when none says. {answers, errors, seconds}."""
-    prompt = (TUNING_DIR / "prompts" / "scene.txt").read_text().strip()
+    (tuning/prompts/deck-scene-v9.txt), made at once; all asked once more when none says. {answers, errors, seconds}."""
+    prompt = (TUNING_DIR / "prompts" / f"{SCENE_PROMPT_NAME}.txt").read_text().strip()
 
     def ask() -> dict:
         answer = gemini.analyze([prompt, (photo, "image/jpeg")], timeout=120)
@@ -511,7 +512,8 @@ async def _free_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
         job = _jobs.get(answer["job"])
     if job is not None:  # beside wall.json: what the photo was read as, and where the deck was put by it
         await run_in_threadpool(_write, job.out, {"scene.json": {
-            **free, "errors": scene["errors"], "ground": ground, "answers": scene["answers"]}})
+            **free, "prompt_version": SCENE_PROMPT_NAME, "errors": scene["errors"], "ground": ground,
+            "answers": scene["answers"]}})
     log.info("deck free %s: house %s (%s), %s", answer["job"], house, free["houses"], free["mode"])
     return {**answer, "wall": {**answer["wall"], **free}}
 
@@ -561,6 +563,7 @@ async def _wall_p2(req: "WallRequest", photo: bytes, size: tuple[int, int], t0: 
                    "old_deck_seen": r["old_deck_seen"], "cleaned_by": r["cleaned_by"], "clean_moved": r["clean_moved"],
                    "old_box": r["old_box"], "restored": restored},
         "readings": r["readings"], "failed_readings": r["failed_readings"], "detail": detail, "light": light, "marks": r["marks"], "solved": solved, "wall": wall, "camera": engine,
+        "prompts": {"wall": camera.WALL_PROMPT_NAME, "clear": pipeline2.DETECT_CLEAN_PROMPT_NAME},
         "seconds": seconds}}
     if r["clean"] is not None:
         files["clean.jpg"] = r["clean"]
@@ -595,6 +598,7 @@ def _one_shot(photo: bytes, size: tuple[int, int], deck: dict, cam: dict, placem
             one.update(photo=wide["photo"], canvas=wide["canvas"], size=wide["size"], draw_size=wide["draw_size"],
                        full_size=wide["full_size"], crop=wide["crop"], widened=True, back_ft=wide["back_ft"],
                        fit=wide["fit"], tries=wide["tries"], model=wide["model"],
+                       prompt_version=wide["prompt_version"],
                        in_frame=[round(widen.in_frame(deck, cam, placement), 2),
                                  round(widen.in_frame(deck, wide["cam"], placement), 2)])
             engine = camera.engine_camera(deck, wide["axis_cam"], placement)
@@ -726,7 +730,8 @@ async def _render_one(req: ComposeRequest, job: Job, t0: float) -> dict:
     files = {"deck.png": deck_raw, "deck-view.jpg": deck_view, "plan.png": plan, "result.jpg": jpeg,
              **{f"view-{n}.jpg": v for n, v in views.items()},
              "meta.json": {"job": req.job, "flow": "one-shot", "style": req.style, "model": model,
-                           "prompt_version": ONE_PROMPT, "camera": job.engine, "placement": job.placement,
+                           "prompt_version": ONE_PROMPT, "prompt_place": oneshot.kind(job.deck, job.ground),
+                           "camera": job.engine, "placement": job.placement,
                            "widened": one["widened"], "size": list(size), "cleaned": job.clean is not None,
                            "seconds": seconds, "prompt": shown}}
     await run_in_threadpool(_write, out, files)
