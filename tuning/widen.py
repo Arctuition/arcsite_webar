@@ -19,7 +19,7 @@ import math
 import numpy as np
 from PIL import Image
 
-from . import camera, providers
+from . import camera, multideck, providers
 
 MODEL = "gemini-nano-banana-3"  # 6 photos of 6 kept the photo within 1 px; gemini-3.1-flash-image redrew one whole,
 #                                 the house at 0.73 of its size (12-09)
@@ -47,6 +47,7 @@ def _key_points(deck: dict, placement: dict) -> np.ndarray:
     outline, stairs = camera.deck_points(deck, placement)
     fl = np.array(outline, float)
     pts = [*fl, *(fl + [0, RAIL_FT, 0]), *(fl * [1, 0, 1]), *(np.array(p, float) for s in stairs for p in s)]
+    pts += [np.array(p, float) for p in multideck.key_points(deck, placement, RAIL_FT)]  # the drawing's other decks
     return np.array(pts)
 
 
@@ -121,6 +122,41 @@ def frame(deck: dict, cam: dict, placement: dict, wall: bool = True) -> dict | N
                 vfov_deg=math.degrees(2 * math.atan(hs / 2 / f1)))
     return {"cam": new, "axis_cam": axis, "back_ft": float(back), "size": size, "centre": centre, "scale": float(k),
             "full_size": [ws, hs], "draw_size": draw, "crop": crop}
+
+
+MAX_DEPTH_RATIO = 1.8  # the farthest point of the decks over the nearest, from the camera the orientation picture is
+#                        drawn from: one 12 ft deck seen from 30 ft is about 1.4
+
+
+def gentler(deck: dict, cam: dict, placement: dict, max_ratio: float = MAX_DEPTH_RATIO) -> dict | None:
+    """For decks that reach close to the photo's camera: a camera on the same line of sight to their middle, farther
+    back and with a longer lens by the same factor, turned so that the middle stays where it is in the picture (and
+    as large), and the near parts are no longer many times the size of the far ones. None when cam is gentle enough already.
+    The 3D view draws the orientation picture from it. Drawn from the solved camera itself, two 16 x 12 ft decks one
+    behind the other, the camera 22 ft from the wall, had the near deck several times the far one's size, and the
+    image model, which sets the size of the whole itself, kept that between the two whatever it was told (12-30:
+    4 of 5 pictures). The solved camera's distance is often short."""
+    rot, eye = np.array(cam["rotation"], float), np.array(cam["eye"], float)
+    key = _key_points(deck, placement)
+    depth = np.maximum((rot @ (key - eye).T).T[:, 2], MIN_DEPTH_FT)
+    near, far = float(depth.min()), float(depth.max())
+    if far <= near * max_ratio:
+        return None
+    mid = (key.min(0) + key.max(0)) / 2
+    mid_depth = max(float((rot @ (mid - eye))[2]), MIN_DEPTH_FT)
+    k = 1.0 + (far - max_ratio * near) / (max_ratio - 1.0) / mid_depth
+    f = float(cam["focal_px"]) * k
+    w, h = cam["size"]
+    new_eye = mid + (eye - mid) * k
+    q = rot @ (mid - eye)  # the middle in the camera's frame: with the longer lens it would stand k times off the axis
+    a, b = q / np.linalg.norm(q), np.array([q[0] / k, q[1] / k, q[2]])
+    b /= np.linalg.norm(b)
+    v, c = np.cross(a, b), float(a @ b)
+    vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    rot = (np.eye(3) + vx + vx @ vx / (1 + c)) @ rot  # the turn that carries a onto b
+    return {**cam, "rotation": rot.tolist(), "eye": new_eye.tolist(), "focal_px": f, "hfov_deg": math.degrees(2 * math.atan(w / 2 / f)),
+            "vfov_deg": math.degrees(2 * math.atan(h / 2 / f)), "camera_height_ft": float(new_eye[1]),
+            "gentler": {"factor": round(k, 3), "depth_ratio": [round(far / near, 2), max_ratio]}}
 
 
 def project(cam: dict, pts) -> np.ndarray:

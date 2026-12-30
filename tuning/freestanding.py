@@ -15,6 +15,8 @@ Marks are [y, x] in 0-1000 of the picture's height and width, as in the wall pro
 import math
 from collections import Counter
 
+from . import multideck
+
 HOUSES = ("main", "edge", "other", "none")
 SUN_AHEAD = {"ahead": "house", "ahead-left": "house-left", "ahead-right": "house-right"}  # camera.SUN_SIDES' words
 DEFAULT_HFOV = 63.0     # camera.DEFAULT_HFOV
@@ -77,6 +79,8 @@ def back_edge(deck: dict) -> int:
     with_stairs = {s["edge"] for s in stairs}
     outers = [i for i in range(n) if outer(i)] or [i for i in range(n) if length(i) > 1e-6]
     cands = [i for i in outers if i not in with_stairs] or outers
+    polys = [o["outline"] for o in multideck.others(deck)]  # the house is not where another deck of the drawing stands
+    cands = [i for i in cands if not multideck.against(pts, i, polys)] or cands
     if not cands:
         raise ValueError("the deck's outline has no edge")
     sx = sum(float(s.get("width") or 1.0) * outward(s["edge"])[0] for s in stairs)

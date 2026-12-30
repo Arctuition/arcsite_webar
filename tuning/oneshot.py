@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import providers
+from . import multideck, providers
 
 MODEL = "gemini-nano-banana-3"
 IMAGE_SIZE = "2K"
@@ -37,6 +37,35 @@ PLACE = {
 }
 PROMPT_NAME = "deck-build-v10"  # as the answers and the records name PROMPT, whichever PLACE it carries
 PROMPT = (Path(__file__).resolve().parent / "prompts" / f"{PROMPT_NAME}.txt").read_text()  # the file is the prompt, to the character
+
+
+# More decks than one (tuning/multideck.py): its own prompt, the stair and the railing named only when the drawing has
+# them, and each deck named with its height. One deck keeps PROMPT to the character.
+MULTI_PROMPT_NAME = "deck-build-multi-v3"  # v1 with each deck's size named. v2 (12-30) told the model not to take the decks' sizes against each
+#                                            other from image 2: it took them from it all the same (widen.gentler)
+MULTI_PROMPT = (Path(__file__).resolve().parent / "prompts" / f"{MULTI_PROMPT_NAME}.txt").read_text()
+ONE_FLOOR = ("the floor at the plan's height above the ground.", "its floor at the plan's height above the ground.")
+EACH_FLOOR = "each floor at the height the plan marks on it above the ground."
+
+
+def _across(deck: dict) -> str:
+    """A deck's size in words: its two sides for a rectangle, else what it measures across each way."""
+    pts = [(float(p[0]), float(p[1])) for p in deck["outline"]]
+    sides = [math.dist(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+    if len(pts) == 4 and abs(sides[0] - sides[2]) < 0.05 and abs(sides[1] - sides[3]) < 0.05:
+        a, b = max(sides[:2]), min(sides[:2])
+        return f"{_ft(a)} by {_ft(b)}"
+    a, b = pts[0], pts[1]
+    t = math.atan2(b[1] - a[1], b[0] - a[0])
+    us = [p[0] * math.cos(t) + p[1] * math.sin(t) for p in pts]
+    vs = [-p[0] * math.sin(t) + p[1] * math.cos(t) for p in pts]
+    w, h = sorted((max(us) - min(us), max(vs) - min(vs)), reverse=True)
+    return f"about {_ft(w)} by {_ft(h)} across"
+
+
+def prompt_name(deck: dict) -> str:
+    """The name of the prompt prompt() makes for this deck, as the answers and the records carry it."""
+    return MULTI_PROMPT_NAME if multideck.others(deck) else PROMPT_NAME
 
 
 def house_edges(deck: dict) -> list[int]:
@@ -68,6 +97,27 @@ def prompt(deck: dict, ground: bool = False) -> str:
     model drew one round it (12-10)."""
     k = kind(deck, ground)
     railed = bool(railed_edges(deck))
+    found = multideck.others(deck)
+    if found:
+        place = PLACE[k]
+        for one in ONE_FLOOR:
+            place = place.replace(one, EACH_FLOOR)
+        names = multideck.names(deck)
+        levels = "; ".join(
+            f"the {name}, {_across(d)}, its floor {_ft(float(d['height_in']) / 12)} above the ground"
+            + (", with a railing" if r else ", with no railing")
+            for name, d, r in zip(names, [deck, *found], [railed, *(bool(multideck.railed(o)) for o in found)]))
+        any_rail = railed or any(multideck.railed(o) for o in found)
+        stair = bool(deck.get("stairs")) or any(o["stairs"] for o in found)
+        return MULTI_PROMPT.format(
+            place=place, house_in_plan="" if k == "ground" else " and where the house stands against it",
+            count=len(found) + 1, levels=levels,
+            stair_where=", where its stair comes down" if stair else "", stair_seen=", the stair" if stair else "",
+            stair_as=", the stair where image 2 has it" if stair else "", stair_part=" the stair" if stair else "",
+            stair_foot=" and the foot of the stair" if stair else "",
+            no_stair="" if stair else " This design has NO stair: build no stair or steps anywhere.",
+            railing_seen=", the railing" if any_rail else "", railing_part=" the railing," if any_rail else "",
+            no_railing="" if any_rail else NO_RAILING.replace("This deck has", "The deck has"))
     return PROMPT.format(place=PLACE[k], house_in_plan="" if k == "ground" else " and where the house stands against it",
                          railing_seen=", the railing" if railed else "",
                          railing_part=" the railing," if railed else "", no_railing="" if railed else NO_RAILING)
@@ -76,9 +126,11 @@ def prompt(deck: dict, ground: bool = False) -> str:
 def view_cameras(deck: dict, engine: dict) -> list[dict]:
     """The high views for the 3D view to draw, [{name, camera, width, height}], each camera in the engine's deck frame
     (outline feet, z up) like analyze's: round the deck's middle from the side the photo's camera stands on."""
-    pts = deck["outline"]
+    found = multideck.others(deck)
+    pts = [*deck["outline"], *(p for o in found for p in o["outline"])]  # the drawing's other decks show in them too
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    c = [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, float(deck["height_in"]) / 12]
+    c = [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2,
+         max(float(deck["height_in"]), *(o["height_in"] for o in found)) / 12 if found else float(deck["height_in"]) / 12]
     far = VIEW_FAR_FT * max(1.0, math.hypot(max(xs) - min(xs), max(ys) - min(ys)) / 37.0)
     base = math.atan2(engine["eye"][1] - c[1], engine["eye"][0] - c[0])
     up = math.radians(VIEW_UP_DEG)
@@ -169,7 +221,8 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
         t = math.atan2(toward[1] - cy, toward[0] - cx) + math.pi / 2  # the camera's side down
     if turn_only:
         return t
-    scr = [rot(p, t) for p in out]
+    found = multideck.others(deck)  # the drawing's other decks, in this outline's feet
+    scr = [rot(p, t) for p in out] + [rot(p, t) for o in found for p in [*o["outline"], *multideck.stair_feet(o)]]
     u0, u1 = min(p[0] for p in scr), max(p[0] for p in scr)
     v0, v1 = min(p[1] for p in scr), max(p[1] for p in scr)
     s = max(18, min(40, int(1150 / max(u1 - u0, v1 - v0))))
@@ -211,6 +264,10 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
             d.text(((q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2), "HOUSE", font=big, fill=red, anchor="mm")
     d.polygon(pts, fill=(214, 186, 150))
     d.line(pts + [pts[0]], fill=(60, 50, 40), width=3)
+    for o in found:
+        op = [px(p) for p in o["outline"]]
+        d.polygon(op, fill=(196, 170, 138))
+        d.line(op + [op[0]], fill=(60, 50, 40), width=3)
     railed = railed_edges(deck, house)  # a plan of a deck with none says nothing of a railing
     stairs = {}
     for st in deck.get("stairs") or []:
@@ -255,7 +312,58 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
         k = -1 if gaps else 1  # an edge with a stair: its length inside the deck, clear of the stair
         d.text((bx + nx * 34 * k, by + ny * 34 * k) if horiz else (bx + nx * 20 * k, by), label, font=mid,
                fill=(20, 20, 20), anchor="mm" if horiz else (side_anchor if k > 0 else ("rm" if nx > 0 else "lm")))
-    for f in deck.get("furniture") or []:
+    polys = [out] + [[tuple(p) for p in o["outline"]] for o in found]
+    for j, o in enumerate(found, 1):  # each other deck: its railing, its stairs, and the edges no deck stands against
+        oo, op, orail = polys[j], [px(p) for p in o["outline"]], multideck.railed(o)
+        m = len(oo)
+        ostairs = {}
+        for st in o["stairs"]:
+            ostairs.setdefault(st["edge"], []).append(st)
+        for i in range(m):
+            pa, pb = op[i], op[(i + 1) % m]
+            ln_ft = math.dist(oo[i], oo[(i + 1) % m])
+            if ln_ft < 1e-6:
+                continue
+            ux, uy = (pb[0] - pa[0]) / (ln_ft * s), (pb[1] - pa[1]) / (ln_ft * s)
+            mx, my = (pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2
+            nx, ny = -uy, ux
+            if _inside((mx + nx * 6, my + ny * 6), op):
+                nx, ny = -nx, -ny
+            horiz = abs(uy) < 0.5
+            side_anchor = "lm" if nx > 0 else "rm"
+            gaps = sorted((st["from"] * s, (st["from"] + st["width"]) * s) for st in ostairs.get(i, []))
+            if i in orail:
+                at = 0.0
+                for g0, g1 in gaps + [(ln_ft * s, ln_ft * s)]:
+                    if g0 > at:
+                        d.line([(pa[0] + ux * at, pa[1] + uy * at), (pa[0] + ux * g0, pa[1] + uy * g0)], fill=(20, 20, 20), width=9)
+                    at = max(at, g1)
+            for st in ostairs.get(i, []):
+                g0, g1, run = st["from"] * s, (st["from"] + st["width"]) * s, st.get("risers", 7) * RISER_RUN_FT * s
+                q = [(pa[0] + ux * g0, pa[1] + uy * g0), (pa[0] + ux * g1, pa[1] + uy * g1)]
+                q += [(q[1][0] + nx * run, q[1][1] + ny * run), (q[0][0] + nx * run, q[0][1] + ny * run)]
+                d.polygon(q, fill=(226, 204, 172), outline=(60, 50, 40))
+                for k in range(1, st.get("risers", 7)):
+                    w = k * run / st.get("risers", 7)
+                    d.line([(q[0][0] + nx * w, q[0][1] + ny * w), (q[1][0] + nx * w, q[1][1] + ny * w)], fill=(120, 100, 80), width=2)
+                d.text(((q[2][0] + q[3][0]) / 2 + nx * 20, (q[2][1] + q[3][1]) / 2 + ny * 30),
+                       f"STAIR {_ft(st['width'])} wide,\ndown to the ground", font=small, fill=(40, 40, 40),
+                       anchor="mm" if horiz else side_anchor, align="center")
+            if multideck.against(oo, i, polys[:j] + polys[j + 1:]):
+                continue  # the deck it stands against has this side measured, or this one's length says it
+            k = -1 if gaps else 1
+            d.text((mx + nx * 34 * k, my + ny * 34 * k) if horiz else (mx + nx * 20 * k, my),
+                   _ft(ln_ft) + (" edge" if gaps else ""), font=mid, fill=(20, 20, 20),
+                   anchor="mm" if horiz else (side_anchor if k > 0 else ("rm" if nx > 0 else "lm")))
+    if found:  # each deck's name and its floor's height, on it
+        any_rail = bool(railed) or any(multideck.railed(o) for o in found)
+        for name, poly, dk, has in zip(multideck.names(deck), polys, [deck, *found],
+                                       [bool(railed), *(bool(multideck.railed(o)) for o in found)]):
+            c = px((sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly)))
+            d.text((c[0], c[1] - 22), name, font=big, fill=(20, 20, 20), anchor="mm")
+            d.text((c[0], c[1] + 20), f"floor {_ft(float(dk['height_in']) / 12)} above the ground"
+                   + ("\nno railing" if any_rail and not has else ""), font=small, fill=(20, 20, 20), anchor="ma", align="center")
+    for f in [*(deck.get("furniture") or []), *(f for o in found for f in o["furniture"])]:
         try:
             c = px(f["center"])
             turned = 45 < abs(math.degrees(t) + float(f.get("angle", 0))) % 180 < 135
@@ -268,10 +376,11 @@ def plan_png(deck: dict, main_edge: int | None = None, toward: tuple[float, floa
         name = str(f.get("kind", "")).replace("_rect", "").replace("_round", "").replace("_", " ")
         d.text(c, f"{name.upper()}\n{_ft(f['width'])} x {_ft(f['depth'])}" if tub else name, font=small,
                fill=(20, 20, 20) if tub else "white", anchor="mm", align="center")
-    d.text((im.width / 2, 60), f"DECK PLAN, seen from above. Floor {_ft(float(deck['height_in']) / 12)} above the ground.",
+    d.text((im.width / 2, 60), f"DECK PLAN, seen from above. {len(found) + 1} decks, each floor's height marked on it."
+           if found else f"DECK PLAN, seen from above. Floor {_ft(float(deck['height_in']) / 12)} above the ground.",
            font=big, fill=(20, 20, 20), anchor="mm")
     d.text((im.width / 2, im.height - 90), "YARD (the camera's side)", font=big, fill=(60, 110, 60), anchor="mm")
-    if railed:
+    if railed or any(multideck.railed(o) for o in found):
         d.text((im.width / 2, im.height - 40), "thick black line = railing", font=mid, fill=(20, 20, 20), anchor="mm")
     buf = io.BytesIO()
     im.save(buf, "PNG")
