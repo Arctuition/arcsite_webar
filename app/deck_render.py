@@ -62,7 +62,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from app import gemini
-from tuning import camera, check, freestanding, inputs, oneshot, pipeline2, providers, widen
+from tuning import camera, check, freestanding, inputs, multideck, oneshot, pipeline2, providers, widen
 from tuning.describe import _edge_no, describe
 from tuning.run import FLOOR_SEEN_FT, HERE as TUNING_DIR, build_parts, prompt_text
 
@@ -235,6 +235,11 @@ def _write(out: Path, files: dict[str, bytes | str | dict]) -> None:
 class WallRequest(BaseModel):
     photo: str = Field(description="the house photo, base64 JPEG (long side 2048, quality 92)")
     deck: dict = Field(description="the deck as the engine exports it (DeckPhotoDeck.json)")
+    others: list[dict] | None = Field(None, description="the drawing's other decks, built into the same rendering (the "
+                                                        "one-call flow): [{deck, at: [x, y], turn_deg}], each deck as "
+                                                        "the engine exports it and where its frame's origin is in "
+                                                        "`deck`'s frame, in feet, turned counter-clockwise by turn_deg "
+                                                        "(tuning/multideck.py). Left out: the deck alone")
     one_shot: bool | None = Field(None, description="true: the one-call flow, which a client that draws views asks for: the answer's "
                                                     "width, height and camera are those of a wider photo when the "
                                                     "photo does not hold the deck, and its views are to be drawn "
@@ -247,6 +252,11 @@ async def analyze(req: WallRequest) -> dict:
     _sweep()
     t0 = time.time()
     photo, size = await run_in_threadpool(_as_jpeg_photo, _decode("photo", req.photo))
+    try:  # the drawing's other decks, from here on carried with the deck, in its frame
+        req.deck = {**{k: v for k, v in req.deck.items() if k != "others"},
+                    **({"others": multideck.normalize(req.others)} if req.others else {})}
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
     free = FLOW == "p2" and _no_house_edge(req.deck)
     if free:  # drawn with no edge on a house wall: one edge is taken as its back, and from here on as its house edge
         try:
@@ -605,6 +615,10 @@ def _one_shot(photo: bytes, size: tuple[int, int], deck: dict, cam: dict, placem
                        in_frame=[round(widen.in_frame(deck, cam, placement), 2),
                                  round(widen.in_frame(deck, wide["cam"], placement), 2)])
             engine = camera.engine_camera(deck, wide["axis_cam"], placement)
+    if multideck.others(deck):  # decks that reach close to the camera: the orientation picture from farther back
+        flat = widen.gentler(deck, wide["axis_cam"] if wide is not None else cam, placement)
+        if flat is not None:
+            engine, one["gentler"] = camera.engine_camera(deck, flat, placement), flat["gentler"]
     return one, engine, oneshot.view_cameras(deck, engine)
 
 
@@ -733,14 +747,15 @@ async def _render_one(req: ComposeRequest, job: Job, t0: float) -> dict:
     files = {"deck.png": deck_raw, "deck-view.jpg": deck_view, "plan.png": plan, "result.jpg": jpeg,
              **{f"view-{n}.jpg": v for n, v in views.items()},
              "meta.json": {"job": req.job, "flow": "one-shot", "style": req.style, "model": model,
-                           "prompt_version": ONE_PROMPT, "prompt_place": oneshot.kind(job.deck, job.ground),
+                           "prompt_version": oneshot.prompt_name(job.deck), "prompt_place": oneshot.kind(job.deck, job.ground),
+                           "decks": 1 + len(multideck.others(job.deck)),
                            "camera": job.engine, "placement": job.placement,
                            "widened": one["widened"], "size": list(size), "cleaned": job.clean is not None,
                            "seconds": seconds, "prompt": shown}}
     await run_in_threadpool(_write, out, files)
     log.info("deck render one-shot %s: %s, %.1f s", req.job, model, seconds)
     return {"image": base64.b64encode(jpeg).decode(), "mime": "image/jpeg", "width": size[0], "height": size[1],
-            "seconds": seconds, "model": model, "prompt_version": ONE_PROMPT, "prompt": shown, "attempts": [],
+            "seconds": seconds, "model": model, "prompt_version": oneshot.prompt_name(job.deck), "prompt": shown, "attempts": [],
             "passed": True, "cleaned": job.clean is not None, "widened": one["widened"]}
 
 

@@ -47,6 +47,7 @@
 | 照片 | `photo`（base64 JPEG） | `photo_key` |
 | deck 数据（引擎导出的 `DeckPhotoDeck.json`） | `deck` | `deck` |
 | 走哪个流程 | `one_shot`：bool，可不带 | `one_shot`：bool，可不带 |
+| 图纸里其余的 deck（只在一次出图，可不带，见下面“多个 deck”） | `others`：`[{deck, at, turn_deg}]` | 还没有 |
 | 图纸 | 无 | `project_uuid`、`drawing_uuid` |
 
 ### analyze 返回
@@ -99,6 +100,29 @@ webar 把图放在 `image`（base64 JPEG）里直接返回，另有 `width`、`h
 ### 验证到哪一步
 
 2026-12-10 在 React 页面里连本地 webar，带 `one_shot: true` 和不带各出过一张图，请求的字段就是上面两列 webar 的写法。页面发给线上的那一列只有单元测试，还没有对着支持一次出图的线上后端跑过。
+
+## 多个 deck（2026-12-30，只在一次出图流程；本地分支 `deck-multi-deck`，页面和线上后端都还没接）
+
+图纸上有几个 deck，就都画进同一张效果图。`analyze` 请求多一个可不带的 `others`，不带时和以前逐字节相同（平面图、提示词、高视角相机都有离线测试对照）。
+
+| 字段 | 含义 |
+| --- | --- |
+| `deck` | 不变：出图用的那个 deck（主 deck），照片的相机按它解 |
+| `others` | 其余的 deck，最多 5 个：`[{"deck": …, "at": [x, y], "turn_deg": t}]` |
+| `others[i].deck` | 那个 deck，引擎导出的样子，用它自己的坐标系 |
+| `others[i].at` | 它的坐标原点在主 deck 坐标系里的位置，英尺 |
+| `others[i].turn_deg` | 它的坐标轴相对主 deck 逆时针转了多少度，可不带（0） |
+
+引擎画的图不用改：离屏出图画的是整个场景，朝向图和三张高视角里本来就有所有 deck。后端跟着变的是四处（`tuning/multideck.py` 和读它的地方）：
+
+1. **靠墙边**（`freestanding.back_edge`）：没贴房子的主 deck 选靠墙边时，避开挨着别的 deck 的边。不避开时，12-30 的两次试跑把第二个 deck 放进了房子里。
+2. **画幅**（`widen._key_points`）：扩图的画幅要装下所有 deck。只算主 deck 时朝向图把第二个 deck 切掉一半。
+3. **高视角**（`oneshot.view_cameras`）：绕所有 deck 的中点看。
+4. **平面图和提示词**（`oneshot.plan_png`、`oneshot.prompt`）：平面图画出每个 deck，写上名字和各自的地板高度（两个且高度不同叫 UPPER DECK / LOWER DECK，其余叫 DECK A、B…）；提示词用单独的文件 `tuning/prompts/deck-build-multi-v3.txt`，列出每个 deck 的尺寸、高度和有没有栏杆，楼梯只在设计里有时才提。只按一个 deck 说明时，模型只建主 deck，把另一个变成一段楼梯（12-30）。记录里 `meta.json` 的 `prompt_version` 是 `deck-build-multi-v3`，多一项 `decks`。
+
+5. **朝向图的相机**（`widen.gentler`，只在有 `others` 时）：deck 伸到离相机很近时，朝向图改从同一视线上更远处画，镜头按同样倍数拉长，再转一下让 deck 的中点留在原处；最远点和最近点到相机的距离比压到 1.8 以内。照片的画幅和扩图不变。原因：解出来的相机离墙 22 ft，两个 16 × 12 ft 的 deck 前后相接伸出 24 ft，朝向图里近的那层是远的那层的几倍大，模型把这个比例照搬了（5 张里 4 张）。在提示词里写明各 deck 的尺寸、要求同一比例（`deck-build-multi-v2`，已删）没有用；改相机后 3 张里 3 张比例正常。记录在 `wall.json` 的 `one_shot.gentler`。
+
+验证到哪一步：离线测试在 arcsite_x 的 `output/deck-ai-multideck-1230/test_multideck.py`（45 项，不调模型）。真模型只跑过一种布局、一张照片：高的 4 ft 带栏杆、矮的 2 ft 接在它外侧；页面里临时往请求里补了 `others` 走通两次（记录 `1230-095723-p2` 是改相机之前，矮的那层明显偏大；`1230-101444-p2` 是之后，再加两次只重跑出图，三张比例都正常）。同一张照片上又各跑了一次另外四种布局（都只有一张图）：矮的接在高的侧面（`1230-103945-p2`）、两个隔开 3 ft（`1230-104242-p2`）、三个（4 ft、2 ft、1 ft，`1230-104629-p2`）、矮的有一半压在高的下面（`1230-104949-p2`），每个 deck 都建出来了，层数、高低、相对位置和平面图一致。叠着的那种，平面图上两个 deck 的名字和边长标注会压在一起，没有改。在房子不同侧的、带楼梯或家具的、别的照片、两步流程，都没有用真模型跑过；两步流程不读 `others`。
 
 ## 两步版接口（`app/deck_render.py`）
 
